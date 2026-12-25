@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: aura-ffx-console
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/ping
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: "0.0.0.0"
+      - key: MAX_BOTS
+        value: "8"
+      - key: KEEP_ALIVE_INTERVAL_MIN
+        value: "10"
+      - key: BRAND_NAME
+        value: AURA FFX
+      - key: ADMIN_PASSWORD
+        sync: false

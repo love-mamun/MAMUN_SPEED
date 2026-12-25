@@ -1,0 +1,19 @@
+{
+  "name": "aura-ffx-console",
+  "version": "1.0.0",
+  "description": "AURA FFX guild and squad control console migrated to Node.js Express",
+  "type": "module",
+  "main": "server.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node --check server.js",
+    "lint": "node --check server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
