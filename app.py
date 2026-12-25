@@ -16,6 +16,7 @@ import os
 import random
 import re
 import secrets
+import signal
 import socket
 import ssl
 import string
@@ -25,7 +26,7 @@ import time
 import traceback
 import uuid
 import warnings
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 _IS_TERMUX = ("com.termux" in os.environ.get("PREFIX", "")) or os.path.exists("/data/data/com.termux") or hasattr(sys, "getandroidapilevel")
@@ -565,13 +566,65 @@ def _is_https(request) -> bool:
     return request.scheme == "https" or proto == "https"
 
 
+_TRUST_CLOUDFLARE = os.environ.get("TRUST_CLOUDFLARE", "").strip().lower() in ("1", "true", "yes")
+_BG_TASKS: set = set()
+
+
+def _spawn_bg_task(coro) -> asyncio.Task:
+    task = asyncio.create_task(coro)
+    _BG_TASKS.add(task)
+    task.add_done_callback(_BG_TASKS.discard)
+    return task
+
+
+def _json_etag_response(request, data: dict) -> aiohttp.web.Response:
+    raw = json.dumps(data, separators=(",", ":"), default=str).encode("utf-8")
+    etag = f'"{hashlib.blake2b(raw, digest_size=8).hexdigest()}"'
+    if request.headers.get("If-None-Match") == etag:
+        return aiohttp.web.Response(status=304, headers={"ETag": etag})
+    return aiohttp.web.Response(body=raw, content_type="application/json", headers={"ETag": etag})
+
+
+def _prune_ephemeral_caches() -> None:
+    now = time.time()
+    # Login rate-limit tables (prevent unbounded IP growth under scanners)
+    window_start = now - 120.0
+    for ip in list(_LOGIN_FAILURES.keys()):
+        recent = [t for t in _LOGIN_FAILURES.get(ip, []) if t > window_start]
+        if recent:
+            _LOGIN_FAILURES[ip] = recent
+        else:
+            _LOGIN_FAILURES.pop(ip, None)
+    for ip in [k for k, v in _LOGIN_LOCKOUTS.items() if v <= now]:
+        _LOGIN_LOCKOUTS.pop(ip, None)
+        _LOGIN_LOCK_ESCALATION.pop(ip, None)
+    if len(_LOGIN_FAILURES) > 2048:
+        for ip in list(_LOGIN_FAILURES.keys())[:len(_LOGIN_FAILURES) - 1024]:
+            _LOGIN_FAILURES.pop(ip, None)
+    # Deleted-squad undo snapshots
+    for tk in [k for k, v in _DELETED_SNAPSHOTS.items() if float(v.get("expires_at", 0)) <= now]:
+        _DELETED_SNAPSHOTS.pop(tk, None)
+    # Expired sessions
+    for sk in [k for k, v in _sessions.items() if float(v.get("expires", 0)) <= now]:
+        _sessions.pop(sk, None)
+    # Bounded DNS / version / clan caches
+    for cache_d, max_sz in ((_APP_DNS_CACHE, 256), (_VER_CACHE, 64), (_clan_info_cache, 128), (_clan_match_refresh_ts, 256)):
+        if len(cache_d) > max_sz:
+            for ck in list(cache_d.keys())[:len(cache_d) - max_sz]:
+                cache_d.pop(ck, None)
+
+
 def _client_ip(request) -> str:
-    cf = request.headers.get("CF-Connecting-IP", "").strip()
-    if cf:
-        return cf
-    xff = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
-    if xff:
-        return xff
+    if _TRUST_CLOUDFLARE:
+        cf = request.headers.get("CF-Connecting-IP", "").strip()
+        if cf:
+            return cf
+    xff_raw = request.headers.get("X-Forwarded-For", "").strip()
+    if xff_raw:
+        # Use rightmost proxy-appended IP to prevent spoofing via leftmost client header
+        parts = [p.strip() for p in xff_raw.split(",") if p.strip()]
+        if parts:
+            return parts[-1]
     return str(request.remote or "unknown")
 
 
@@ -3024,7 +3077,7 @@ async def api_state(request):
         "accounts": [_sanitize_account(a) for a in bot_state.accounts.values()],
         "team_groups": list(_team_states.keys()),
     }
-    return aiohttp.web.json_response(data)
+    return _json_etag_response(request, data)
 
 
 async def api_progress(request):
@@ -4026,10 +4079,10 @@ async def api_teams(request):
 
     for cid, reg in stale_clans:
         try:
-            asyncio.create_task(fetch_clan_info_live(cid, region=reg))
+            _spawn_bg_task(fetch_clan_info_live(cid, region=reg))
         except Exception:
             pass
-    return aiohttp.web.json_response({"ok": True, "teams": enriched, "max_concurrent_matches": br_engine.MAX_CONCURRENT_MATCHES})
+    return _json_etag_response(request, {"ok": True, "teams": enriched, "max_concurrent_matches": br_engine.MAX_CONCURRENT_MATCHES})
 
 
 async def api_team_delete(request):
@@ -4162,7 +4215,7 @@ async def api_backup_export(request):
     payload = {
         "app": BRAND_NAME,
         "version": "1.0",
-        "exported_at": datetime.utcnow().isoformat() + "Z",
+        "exported_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "max_bots": MAX_BOTS_PER_INSTANCE,
         "teams": load_all_team_files(),
         "clan_history": _load_clan_history(),
@@ -4840,271 +4893,6 @@ async def api_clan_reset_baseline(request):
     return aiohttp.web.json_response(data)
 
 
-# Admin Panel APIs
-async def api_admin_login(request):
-    return await _handle_password_login(request)
-
-
-async def api_admin_create_coupon(request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    body, jerr = await _read_json(request)
-    if jerr:
-        return jerr
-    credits = max(1, int(body.get("credits", 1)))
-    count = max(1, min(20, int(body.get("count", 1))))
-    coupons = load_coupons()
-    codes = []
-    now_t = time.time()
-    for _ in range(count):
-        code = "AURA-" + secrets.token_hex(4).upper()
-        coupons[code] = {"credits": credits, "created": now_t, "used_by": None}
-        codes.append(code)
-    save_coupons(coupons)
-    return aiohttp.web.json_response({"ok": True, "code": codes[0], "codes": codes, "credits": credits, "count": len(codes)})
-
-
-async def api_admin_coupons(request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    out = [{"code": k, **v} for k, v in load_coupons().items()]
-    out.sort(key=lambda x: x.get("created", 0), reverse=True)
-    return aiohttp.web.json_response({"ok": True, "coupons": out})
-
-
-async def api_admin_users(request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    out = [
-        {"username": k, "credits": v.get("credits", 0), "unlimited": bool(v.get("unlimited")), "guilds": v.get("guilds", []), "created": v.get("created", 0)}
-        for k, v in load_users().items()
-    ]
-    out.sort(key=lambda x: x.get("created", 0), reverse=True)
-    return aiohttp.web.json_response({"ok": True, "users": out})
-
-
-async def api_admin_add_credits(request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    body, jerr = await _read_json(request)
-    if jerr:
-        return jerr
-    username = str(body.get("username", "")).strip().lower()
-    amount = int(body.get("amount", 0))
-    users = load_users()
-    if username not in users:
-        return aiohttp.web.json_response({"ok": False, "error": "User not found"}, status=404)
-    if username == "admin":
-        return aiohttp.web.json_response({"ok": True, "new_balance": UNLIMITED_CREDITS, "unlimited": True})
-    users[username]["credits"] = users[username].get("credits", 0) + amount
-    save_users(users)
-    return aiohttp.web.json_response({"ok": True, "new_balance": users[username]["credits"]})
-
-
-async def api_admin_notices(request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    return aiohttp.web.json_response({"ok": True, "notices": load_notices()})
-
-
-async def api_admin_notice_create(request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    body, jerr = await _read_json(request)
-    if jerr:
-        return jerr
-    title = str(body.get("title", "")).strip()[:200]
-    msg = str(body.get("message", "")).strip()[:2000]
-    if not title or not msg:
-        return aiohttp.web.json_response({"ok": False, "error": "Title and message required"}, status=400)
-    notices = load_notices()
-    notices.append({"id": secrets.token_hex(6), "title": title, "message": msg, "active": True, "created": time.time()})
-    save_notices(notices)
-    return aiohttp.web.json_response({"ok": True})
-
-
-async def api_admin_notice_dismiss(request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    body, jerr = await _read_json(request)
-    if jerr:
-        return jerr
-    nid = str(body.get("id", "")).strip()
-    save_notices([n for n in load_notices() if n.get("id") != nid])
-    return aiohttp.web.json_response({"ok": True})
-
-
-async def api_admin_stats(request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    users = load_users()
-    coupons = load_coupons()
-    total_spent = sum(sum(int(g.get("count", 0) or 0) for g in u.get("guilds", [])) for u in users.values())
-    accs = list(bot_state.accounts.values())
-    online_bots = sum(
-        1 for a in accs
-        if not a.get("is_paused")
-        and any(k in str(a.get("status", "")).upper() for k in ("ONLINE", "IN_MATCH", "SEARCHING", "IN_TEAM", "JOINING", "CONNECTING"))
-    )
-    active_matches = sum(int(a.get("active_matches", 0) or 0) for a in accs)
-    clan_hist = _load_clan_history()
-    live_weekly_glory = sum(int((ch.get("last_info") or {}).get("weekly_glory", 0) or 0) for ch in clan_hist.values())
-    return aiohttp.web.json_response({
-        "ok": True,
-        "total_users": len(users),
-        "total_credits": UNLIMITED_CREDITS,
-        "unlimited": True,
-        "total_spent": total_spent,
-        "total_coupons": len(coupons),
-        "total_coupon_credits": sum(int(c.get("credits", 0)) for c in coupons.values()),
-        "total_glory": live_weekly_glory or _load_glory(),
-        "total_matches": bot_state.total_matches,
-        "online_bots": online_bots,
-        "total_bots": len(accs),
-        "active_matches": active_matches,
-    })
-
-
-async def api_admin_coupon_delete(request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    body, jerr = await _read_json(request)
-    if jerr:
-        return jerr
-    mode = str(body.get("mode") or "single").strip().lower()
-    code = str(body.get("code") or "").strip().upper()
-    coupons = load_coupons()
-    removed = 0
-    if mode == "used":
-        for k in [k for k, v in coupons.items() if v.get("used_by")]:
-            del coupons[k]
-            removed += 1
-    elif code and code in coupons:
-        del coupons[code]
-        removed = 1
-    else:
-        return aiohttp.web.json_response({"ok": False, "error": "Coupon not found"})
-    save_coupons(coupons)
-    return aiohttp.web.json_response({"ok": True, "removed": removed})
-
-
-async def api_admin_user_action(request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    return aiohttp.web.json_response(
-        {"ok": False, "error": "Single admin-password mode is active. Update ADMIN_PASSWORD in Render Environment."},
-        status=403,
-    )
-
-
-async def api_admin_squads(request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    res = await api_teams(request)
-    return res
-
-
-async def api_admin_settings(request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    if request.method == "POST":
-        body = await request.json()
-        if "max_concurrent_matches" in body:
-            br_engine.MAX_CONCURRENT_MATCHES = max(0, int(body["max_concurrent_matches"]))
-        if "match_idle_timeout" in body:
-            br_engine.MATCH_IDLE_TIMEOUT = max(8.0, float(body["match_idle_timeout"]))
-        if "match_search_timeout" in body:
-            br_engine.MATCH_SEARCH_TIMEOUT = max(15.0, float(body["match_search_timeout"]))
-        if "token_cache_ttl" in body:
-            v = max(300, int(body["token_cache_ttl"]))
-            br_engine.TOKEN_CACHE_TTL = v
-            globals()["TOKEN_CACHE_TTL"] = v
-        if "new_match_delay" in body:
-            nd = max(0.0, float(body["new_match_delay"]))
-            br_engine.NEW_MATCH_DELAY = nd
-            globals()["NEW_MATCH_DELAY"] = nd
-        bot_state.log(
-            f"[ADMIN] Engine updated: MaxConc={br_engine.MAX_CONCURRENT_MATCHES}, Idle={br_engine.MATCH_IDLE_TIMEOUT}s, Search={br_engine.MATCH_SEARCH_TIMEOUT}s, Delay={br_engine.NEW_MATCH_DELAY:g}s",
-            "info",
-        )
-    return aiohttp.web.json_response({
-        "ok": True,
-        "max_concurrent_matches": int(br_engine.MAX_CONCURRENT_MATCHES),
-        "match_idle_timeout": float(br_engine.MATCH_IDLE_TIMEOUT),
-        "match_search_timeout": float(br_engine.MATCH_SEARCH_TIMEOUT),
-        "token_cache_ttl": int(br_engine.TOKEN_CACHE_TTL),
-        "new_match_delay": float(br_engine.NEW_MATCH_DELAY),
-    })
-
-
-async def api_admin_bulk_action(request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    body, jerr = await _read_json(request)
-    if jerr:
-        return jerr
-    action = str(body.get("action") or "").strip().lower()
-    if action == "clear_logs":
-        bot_state.logs = []
-        return aiohttp.web.json_response({"ok": True, "message": "Logs cleared"})
-    if action == "sync_guilds":
-        teams = load_all_team_files()
-        cids = {(str(t.get("clan_id") or ""), str(t.get("region") or "BD").upper()) for t in teams if t.get("clan_id")}
-        if cids:
-            await asyncio.gather(*(fetch_clan_info_live(c, region=r, force=True) for c, r in cids), return_exceptions=True)
-        return aiohttp.web.json_response({"ok": True, "synced": len(cids)})
-    if action in ("pause_all", "resume_all"):
-        new_p = (action == "pause_all")
-        for u in list(bot_state.accounts.keys()):
-            bot_state.toggle_pause(u, new_p)
-        return aiohttp.web.json_response({"ok": True, "paused": new_p, "affected": len(bot_state.accounts)})
-    if action == "restart_all":
-        teams = load_all_team_files()
-        restarted = sum(_restart_team_accounts(t) for t in teams)
-        return aiohttp.web.json_response({"ok": True, "restarted": restarted, "squads": len(teams)})
-    return aiohttp.web.json_response({"ok": False, "error": "Invalid bulk action"})
-
-
-async def api_admin_logs(request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    logs = list(bot_state.logs[-150:])
-    return aiohttp.web.json_response({"ok": True, "logs": logs})
-
-
-async def api_admin_history(request):
-    _, err = _require_admin(request)
-    if err:
-        return err
-    users = load_users()
-    rows = []
-    for uname, u in users.items():
-        for g in u.get("guilds", []):
-            rows.append({
-                "username": uname,
-                "guild_id": g.get("clan_id") or g.get("guild_id"),
-                "count": g.get("count"),
-                "region": g.get("region", "BD"),
-                "at": g.get("at", 0),
-            })
-    rows.sort(key=lambda x: x.get("at", 0), reverse=True)
-    return aiohttp.web.json_response({"ok": True, "history": rows[:500]})
-
-
 # ==================== SECURITY MIDDLEWARE ====================
 @aiohttp.web.middleware
 async def security_middleware(request, handler):
@@ -5410,11 +5198,49 @@ async def main():
                     bot_state.account_workers[uid] = task
                     print_success(f"Autoloaded squad bot UID: {uid} | Clan: {clan}")
 
-    _restart_self_ping_task()
-    asyncio.create_task(_auto_restart_all_bots_loop())
+    async def _maintenance_loop():
+        while True:
+            await asyncio.sleep(900)
+            try:
+                _prune_ephemeral_caches()
+            except Exception:
+                pass
 
-    while True:
-        await asyncio.sleep(3600)
+    stop_event = asyncio.Event()
+    try:
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, stop_event.set)
+    except (NotImplementedError, RuntimeError):
+        pass
+
+    _restart_self_ping_task()
+    _spawn_bg_task(_auto_restart_all_bots_loop())
+    _spawn_bg_task(_maintenance_loop())
+
+    try:
+        await stop_event.wait()
+    finally:
+        print_info("Gracefully shutting down server and active workers...")
+        for t_obj in list(bot_state.account_workers.values()):
+            if t_obj and not t_obj.done():
+                t_obj.cancel()
+        if _SELF_PING_TASK and not _SELF_PING_TASK.done():
+            _SELF_PING_TASK.cancel()
+        for bt in list(_BG_TASKS):
+            if bt and not bt.done():
+                bt.cancel()
+        if _BG_TASKS:
+            await asyncio.gather(*list(_BG_TASKS), return_exceptions=True)
+        if _APP_HTTP_CLIENT is not None:
+            try:
+                await _APP_HTTP_CLIENT.aclose()
+            except Exception:
+                pass
+        try:
+            await runner.cleanup()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

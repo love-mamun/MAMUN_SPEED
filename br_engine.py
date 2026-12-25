@@ -181,7 +181,7 @@ GLORY_FILE = os.path.join(CURRENT_DIR, 'glory.json')
 TEAMS_DIR = os.path.join(CURRENT_DIR, 'teams')
 TOKEN_CACHE_TTL = 21600
 START_MATCH_INTERVAL = 0.015
-NEW_MATCH_DELAY = 6.0
+NEW_MATCH_DELAY = 2.5
 MAX_CONCURRENT_MATCHES = 0
 ENABLE_UDP_SHARDING = False if (_IS_TERMUX or _IS_LOW_MEM) else True
 UDP_SHARD_WORKERS = 2 if _IS_CLOUD else min(6, max(2, os.cpu_count() or 4))
@@ -196,7 +196,7 @@ BR_MODE_ID = 1
 BR_MAP_ID = 1
 ANTI_AFK_MIN_INTERVAL = 1.8
 ANTI_AFK_MAX_INTERVAL = 3.5
-MATCH_SEARCH_TIMEOUT = 45.0
+MATCH_SEARCH_TIMEOUT = 35.0
 MATCH_WATCHDOG_CHECK = 10.0
 REGION_ROTATION_LIST = ['ID', 'SG', 'TH', 'MY', 'VN', 'PH']
 REGION_ROTATE_EVERY_N = 2
@@ -4316,6 +4316,15 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, curre
         print_warning(f'[TEAM-IN {uid_str}] error: {e}')
         return False
 
+_BG_TASKS = set()
+
+
+def _track_task(task: asyncio.Task) -> asyncio.Task:
+    _BG_TASKS.add(task)
+    task.add_done_callback(_BG_TASKS.discard)
+    return task
+
+
 async def _close_writer_fast(writer):
     if not writer:
         return
@@ -4324,10 +4333,10 @@ async def _close_writer_fast(writer):
 
         async def _drain_close(w):
             try:
-                await asyncio.wait_for(w.wait_closed(), timeout=0.35)
+                await asyncio.wait_for(w.wait_closed(), timeout=0.5)
             except Exception:
                 pass
-        asyncio.create_task(_drain_close(writer))
+        _track_task(asyncio.create_task(_drain_close(writer)))
     except Exception:
         pass
 
@@ -4477,7 +4486,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 except Exception:
                     own_id_num = 0
             created_ok = False
-            for _ct_try in range(3):
+            for _ct_try in range(5):
                 if not _team_active['flag'] or ts.get('epoch') != my_epoch or bot_state.is_paused(uid_str):
                     return
                 tc_ev = asyncio.Event()
@@ -4516,7 +4525,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     t_cf = asyncio.create_task(cf_ev.wait())
                     pend_w = set()
                     try:
-                        done_w, pend_w = await asyncio.wait({t_tc, t_cf}, timeout=1.2, return_when=asyncio.FIRST_COMPLETED)
+                        done_w, pend_w = await asyncio.wait({t_tc, t_cf}, timeout=3.0, return_when=asyncio.FIRST_COMPLETED)
                         for _pw in pend_w:
                             _pw.cancel()
                         if pend_w:
@@ -4566,7 +4575,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 cycle = 0
                 last_invited_at = {}
                 inv_attempts = {}
-                _max_inv_wait = min(float(TEAM_INVITE_MAX_TIME), 12.0)
+                _max_inv_wait = min(float(TEAM_INVITE_MAX_TIME), 18.0)
                 while time.time() - invite_start < _max_inv_wait:
                     if not _team_active['flag'] or ts.get('epoch') != my_epoch or bot_state.is_paused(uid_str):
                         break
@@ -4574,7 +4583,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     if cnt >= req_sz:
                         print_success(f'[SQUAD] Full team ({cnt}/{req_sz}) ready!')
                         break
-                    if cnt <= 1 and (time.time() - invite_start) >= 4.5:
+                    if cnt <= 1 and (time.time() - invite_start) >= 8.5:
                         break
                     async with ts['lock']:
                         live_peers = dict(ts['peers'])
@@ -4634,6 +4643,10 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 heartbeat_stop.set()
                 if not hb_task.done():
                     hb_task.cancel()
+                    try:
+                        await asyncio.wait_for(asyncio.gather(hb_task, return_exceptions=True), timeout=0.5)
+                    except Exception:
+                        pass
             if final_cnt < req_sz:
                 if _team_active['flag'] and ts.get('epoch') == my_epoch:
                     await _trigger_squad_restart(ts, f'Incomplete squad ({final_cnt}/{req_sz}) -> auto-rebuilding team', rotate_leader=True)
@@ -4643,7 +4656,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 conf_cnt = len(ts.get('confirmed_members', set()))
             if conf_cnt < req_sz and conf_ev is not None:
                 try:
-                    await asyncio.wait_for(conf_ev.wait(), timeout=1.5)
+                    await asyncio.wait_for(conf_ev.wait(), timeout=4.0)
                 except asyncio.TimeoutError:
                     pass
                 async with ts['members_lock']:
@@ -4683,7 +4696,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 _arev_r = ts.get('all_ready_event')
                 if _arev_r is not None and (not _arev_r.is_set()):
                     try:
-                        await asyncio.wait_for(_arev_r.wait(), timeout=0.45)
+                        await asyncio.wait_for(_arev_r.wait(), timeout=1.6)
                     except asyncio.TimeoutError:
                         pass
                 await asyncio.sleep(0.03)
@@ -4708,7 +4721,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     if _tcnt < req_sz:
                         if incomplete_since is None:
                             incomplete_since = time.time()
-                        elif time.time() - incomplete_since >= 2.0:
+                        elif time.time() - incomplete_since >= 5.0:
                             await _trigger_squad_restart(ts, f'Member dropped ({_tcnt}/{req_sz}) -> auto-rebuilding team')
                             break
                         await asyncio.sleep(0.5)
@@ -4730,7 +4743,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         _arev = ts.get('all_ready_event')
                         if _arev is not None and (not _arev.is_set()):
                             try:
-                                await asyncio.wait_for(_arev.wait(), timeout=0.4)
+                                await asyncio.wait_for(_arev.wait(), timeout=1.6)
                             except asyncio.TimeoutError:
                                 pass
                         await asyncio.sleep(0.05)

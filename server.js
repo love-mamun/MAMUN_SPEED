@@ -172,11 +172,30 @@ function isHttps(req) {
   return req.secure || proto === "https";
 }
 
+const TRUST_CLOUDFLARE = /^(1|true|yes)$/i.test(String(process.env.TRUST_CLOUDFLARE || "").trim());
+
+function sendJsonWithEtag(req, res, payload) {
+  const raw = JSON.stringify(payload);
+  const etag = `"${crypto.createHash("sha1").update(raw).digest("hex").slice(0, 16)}"`;
+  if (req.headers["if-none-match"] === etag) {
+    res.setHeader("ETag", etag);
+    return res.status(304).end();
+  }
+  res.setHeader("ETag", etag);
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  return res.send(raw);
+}
+
 function clientIp(req) {
-  const cf = String(req.headers["cf-connecting-ip"] || "").trim();
-  if (cf) return cf;
-  const xff = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
-  if (xff) return xff;
+  if (TRUST_CLOUDFLARE) {
+    const cf = String(req.headers["cf-connecting-ip"] || "").trim();
+    if (cf) return cf;
+  }
+  const xffRaw = String(req.headers["x-forwarded-for"] || "").trim();
+  if (xffRaw) {
+    const parts = xffRaw.split(",").map((p) => p.trim()).filter(Boolean);
+    if (parts.length) return parts[parts.length - 1];
+  }
   return req.ip || req.socket?.remoteAddress || "unknown";
 }
 
@@ -1048,8 +1067,8 @@ app.get("/api/stats", requireAdmin, (_req, res) => {
   });
 });
 
-app.get("/api/state", requireAdmin, (_req, res) => {
-  return res.json({
+app.get("/api/state", requireAdmin, (req, res) => {
+  return sendJsonWithEtag(req, res, {
     creating,
     create_meta: createMeta,
     create_progress: createProgress.slice(-40),
@@ -1072,7 +1091,7 @@ app.post("/api/logs/clear", requireAdmin, (_req, res) => {
 });
 
 // Squad / Teams routes
-app.get("/api/teams", requireAdmin, (_req, res) => {
+app.get("/api/teams", requireAdmin, (req, res) => {
   const now = Date.now() / 1000;
   const enriched = [];
   for (const t of teams.values()) {
@@ -1160,7 +1179,7 @@ app.get("/api/teams", requireAdmin, (_req, res) => {
     });
   }
 
-  return res.json({ ok: true, teams: enriched, max_concurrent_matches: maxConcurrentMatches });
+  return sendJsonWithEtag(req, res, { ok: true, teams: enriched, max_concurrent_matches: maxConcurrentMatches });
 });
 
 app.post("/api/create_team", requireAdmin, (req, res) => {
@@ -1838,7 +1857,7 @@ function startAutoRestartBots() {
   if (typeof autoRestartTimer.unref === "function") autoRestartTimer.unref();
 }
 
-app.listen(PORT, HOST, () => {
+const server = app.listen(PORT, HOST, () => {
   console.log(`[AURA FFX] Web Server online at http://${HOST}:${PORT} (MAX_BOTS=${MAX_BOTS_PER_INSTANCE})`);
   if (!isAdminConfigured()) {
     console.warn("[AURA FFX] ADMIN_PASSWORD is not set — open the web console to complete first-run setup.");
@@ -1846,3 +1865,12 @@ app.listen(PORT, HOST, () => {
   startSelfPing();
   startAutoRestartBots();
 });
+
+for (const sig of ["SIGTERM", "SIGINT"]) {
+  process.on(sig, () => {
+    if (selfPingTimer) clearInterval(selfPingTimer);
+    if (autoRestartTimer) clearInterval(autoRestartTimer);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  });
+}
