@@ -14,32 +14,69 @@ const TEMPLATES_DIR = path.join(__dirname, "templates");
 const ASSETS_DIR = path.join(__dirname, "assets");
 
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
-const RAW_BRAND = (process.env.BRAND_NAME || "AURA FFX").replace(/[\r\n\t<>"'`\\]+/g, " ").trim().slice(0, 36) || "AURA FFX";
-const BRAND_NAME = RAW_BRAND;
-const BRAND_SLUG = BRAND_NAME.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "AURA-FFX";
+let adminPasswordHash = ""; // scrypt salt:hash stored in memory only when ADMIN_PASSWORD env var is unset
+const DEFAULT_BRAND = "AURA FFX";
+const DEFAULT_MAX_BOTS = 8;
+const DEFAULT_PING_MIN = 10;
 
-const rawMaxBots = Number.parseInt(process.env.MAX_BOTS || "8", 10);
-const MAX_BOTS_PER_INSTANCE = Number.isFinite(rawMaxBots) ? Math.max(1, Math.min(32, rawMaxBots)) : 8;
+function sanitizeBrand(raw) {
+  return String(raw || DEFAULT_BRAND).replace(/[\r\n\t<>"'`\\]+/g, " ").trim().slice(0, 36) || DEFAULT_BRAND;
+}
+
+function makeBrandSlug(name) {
+  return String(name || DEFAULT_BRAND).replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "AURA-FFX";
+}
+
+function isPrivateOrBlockedHost(hostname) {
+  const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h) return true;
+  if (h === "localhost" || h === "0.0.0.0" || h === "::1" || h.endsWith(".local") || h.endsWith(".internal")) return true;
+  if (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:") || h.startsWith("::ffff:")) return true;
+  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (m) {
+    const a = Number(m[1]), b = Number(m[2]);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+  }
+  return false;
+}
+
+function validatePublicHttpUrl(raw) {
+  const s = String(raw || "").trim().replace(/\/+$/, "");
+  if (!s) return "";
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (isPrivateOrBlockedHost(parsed.hostname)) return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+let BRAND_NAME = sanitizeBrand(process.env.BRAND_NAME || DEFAULT_BRAND);
+let BRAND_SLUG = makeBrandSlug(BRAND_NAME);
+
+const rawMaxBots = Number.parseInt(process.env.MAX_BOTS || String(DEFAULT_MAX_BOTS), 10);
+let MAX_BOTS_PER_INSTANCE = Number.isFinite(rawMaxBots) ? Math.max(1, Math.min(32, rawMaxBots)) : DEFAULT_MAX_BOTS;
 const BOTS_PER_SQUAD = 4;
 const MAX_LOGS = 200;
 const MAX_HISTORY_POINTS = 40;
 const SESSION_TTL_SECONDS = 86400;
 const VALID_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
-const rawKeepAlive = String(process.env.KEEP_ALIVE_URL || process.env.RENDER_EXTERNAL_URL || "").trim().replace(/\/+$/, "");
-let KEEP_ALIVE_URL = "";
-if (rawKeepAlive) {
-  try {
-    const parsed = new URL(rawKeepAlive);
-    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-      KEEP_ALIVE_URL = rawKeepAlive;
-    }
-  } catch {
-    KEEP_ALIVE_URL = "";
-  }
-}
-const rawPingMin = Number.parseInt(process.env.KEEP_ALIVE_INTERVAL_MIN || "10", 10);
-const KEEP_ALIVE_INTERVAL_MIN = Number.isFinite(rawPingMin) ? Math.max(1, Math.min(60, rawPingMin)) : 10;
+const rawKeepAliveEnv = validatePublicHttpUrl(process.env.KEEP_ALIVE_URL || process.env.RENDER_EXTERNAL_URL || "");
+let KEEP_ALIVE_URL = rawKeepAliveEnv && rawKeepAliveEnv !== null ? rawKeepAliveEnv : "";
+const rawPingMin = Number.parseInt(process.env.KEEP_ALIVE_INTERVAL_MIN || String(DEFAULT_PING_MIN), 10);
+let KEEP_ALIVE_INTERVAL_MIN = Number.isFinite(rawPingMin) ? Math.max(1, Math.min(60, rawPingMin)) : DEFAULT_PING_MIN;
+let AUTO_JOIN_CLAN_ID = /^\d{4,20}$/.test(String(process.env.AUTO_JOIN_CLAN_ID || "").trim())
+  ? String(process.env.AUTO_JOIN_CLAN_ID).trim()
+  : "";
+let selfPingTimer = null;
+let runtimeConfigLoadedAt = 0;
+let runtimeConfigSource = "";
 let lastPingAt = 0;
 let lastPingOk = null;
 let lastPingStatus = 0;
@@ -165,7 +202,7 @@ function setSessionCookie(res, req, token) {
     "HttpOnly",
     secure ? "SameSite=None" : "SameSite=Lax",
   ];
-  if (secure) parts.push("Secure");
+  if (secure) parts.push("Secure", "Partitioned");
   res.setHeader("Set-Cookie", parts.join("; "));
 }
 
@@ -178,16 +215,165 @@ function clearSessionCookie(res, req) {
     "HttpOnly",
     secure ? "SameSite=None" : "SameSite=Lax",
   ];
-  if (secure) parts.push("Secure");
+  if (secure) parts.push("Secure", "Partitioned");
   res.setHeader("Set-Cookie", parts.join("; "));
 }
 
+function hashPassword(pw) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(String(pw), salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+function verifyPasswordHash(provided, stored) {
+  if (!stored || !stored.includes(":") || typeof provided !== "string") return false;
+  const [salt, hexHash] = stored.split(":");
+  if (!salt || !hexHash) return false;
+  try {
+    const actual = crypto.scryptSync(provided, salt, 64);
+    const expected = Buffer.from(hexHash, "hex");
+    if (actual.length !== expected.length) return false;
+    return crypto.timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
+
+function isAdminConfigured() {
+  return Boolean(ADMIN_PASSWORD || adminPasswordHash);
+}
+
+function adminPasswordSource() {
+  if (ADMIN_PASSWORD) return "env";
+  if (adminPasswordHash) return "file_or_setup";
+  return "unset";
+}
+
 function verifyAdminPassword(provided) {
-  if (!ADMIN_PASSWORD || typeof provided !== "string") return false;
-  const a = Buffer.from(provided, "utf8");
-  const b = Buffer.from(ADMIN_PASSWORD, "utf8");
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  if (typeof provided !== "string" || !provided) return false;
+  if (ADMIN_PASSWORD) {
+    const a = Buffer.from(provided, "utf8");
+    const b = Buffer.from(ADMIN_PASSWORD, "utf8");
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+  return verifyPasswordHash(provided, adminPasswordHash);
+}
+
+function parseMamunConfig(rawText) {
+  const text = String(rawText || "").replace(/^\uFEFF/, "").trim();
+  if (!text) return {};
+  if (text.startsWith("{")) {
+    const parsed = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Invalid JSON config object");
+    }
+    return parsed;
+  }
+  const out = {};
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const key = trimmed.slice(0, eq).trim().toUpperCase();
+    let val = trimmed.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    out[key] = val;
+  }
+  return out;
+}
+
+function getPublicSettings() {
+  return {
+    brand_name: BRAND_NAME,
+    max_bots: MAX_BOTS_PER_INSTANCE,
+    keep_alive_url: KEEP_ALIVE_URL,
+    keep_alive_interval_min: KEEP_ALIVE_INTERVAL_MIN,
+    auto_join_clan_id: AUTO_JOIN_CLAN_ID,
+    self_ping_enabled: Boolean(KEEP_ALIVE_URL),
+    admin_password_source: adminPasswordSource(),
+    last_upload_at: runtimeConfigLoadedAt,
+    last_upload_file: runtimeConfigSource,
+  };
+}
+
+function applySettingsMap(rawMap, sourceLabel) {
+  const applied = [];
+  const skipped = [];
+  let pingChanged = false;
+  for (const [k, rawV] of Object.entries(rawMap || {})) {
+    const key = String(k || "").trim().toUpperCase();
+    const val = String(rawV ?? "").trim();
+    if (!key) continue;
+    if (key === "KEEP_ALIVE_URL" || key === "RENDER_EXTERNAL_URL") {
+      if (!val) {
+        KEEP_ALIVE_URL = "";
+        pingChanged = true;
+        applied.push("KEEP_ALIVE_URL");
+      } else {
+        const clean = validatePublicHttpUrl(val);
+        if (clean === null) skipped.push(`${key} (invalid or private URL)`);
+        else {
+          KEEP_ALIVE_URL = clean;
+          pingChanged = true;
+          applied.push("KEEP_ALIVE_URL");
+        }
+      }
+    } else if (key === "KEEP_ALIVE_INTERVAL_MIN") {
+      const n = Number.parseInt(val, 10);
+      if (Number.isFinite(n)) {
+        KEEP_ALIVE_INTERVAL_MIN = Math.max(1, Math.min(60, n));
+        pingChanged = true;
+        applied.push("KEEP_ALIVE_INTERVAL_MIN");
+      } else {
+        skipped.push(`${key} (must be 1-60)`);
+      }
+    } else if (key === "MAX_BOTS") {
+      const n = Number.parseInt(val, 10);
+      if (Number.isFinite(n)) {
+        MAX_BOTS_PER_INSTANCE = Math.max(1, Math.min(32, n));
+        applied.push("MAX_BOTS");
+      } else {
+        skipped.push(`${key} (must be 1-32)`);
+      }
+    } else if (key === "BRAND_NAME") {
+      if (val) {
+        BRAND_NAME = sanitizeBrand(val);
+        BRAND_SLUG = makeBrandSlug(BRAND_NAME);
+        applied.push("BRAND_NAME");
+      } else {
+        skipped.push(`${key} (empty)`);
+      }
+    } else if (key === "AUTO_JOIN_CLAN_ID") {
+      if (!val || /^\d{4,20}$/.test(val)) {
+        AUTO_JOIN_CLAN_ID = val;
+        applied.push("AUTO_JOIN_CLAN_ID");
+      } else {
+        skipped.push(`${key} (digits 4-20)`);
+      }
+    } else if (key === "ADMIN_PASSWORD") {
+      if (!val) continue;
+      if (ADMIN_PASSWORD) {
+        skipped.push("ADMIN_PASSWORD (locked by server env)");
+      } else if (val.length < 6) {
+        skipped.push("ADMIN_PASSWORD (min 6 chars)");
+      } else {
+        adminPasswordHash = hashPassword(val);
+        applied.push("ADMIN_PASSWORD");
+      }
+    } else {
+      skipped.push(`${key} (unsupported)`);
+    }
+  }
+  if (applied.length > 0 && sourceLabel) {
+    runtimeConfigLoadedAt = Math.floor(Date.now() / 1000);
+    runtimeConfigSource = String(sourceLabel).replace(/[^A-Za-z0-9._-]/g, "").slice(0, 64) || "file.mamun";
+  }
+  if (pingChanged) startSelfPing();
+  return { applied, skipped };
 }
 
 function checkLoginRateLimit(ip) {
@@ -656,6 +842,20 @@ app.use(express.json({ limit: "512kb" }));
 
 // Security headers (frame-safe for AI Studio preview iframe)
 app.use((req, res, next) => {
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
+    const origin = String(req.headers.origin || "").trim();
+    if (origin) {
+      try {
+        const origHost = new URL(origin).host.toLowerCase();
+        const reqHost = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0].trim().toLowerCase();
+        if (origHost && reqHost && origHost !== reqHost) {
+          return res.status(403).json({ ok: false, error: "Cross-origin request blocked" });
+        }
+      } catch {
+        return res.status(403).json({ ok: false, error: "Invalid origin header" });
+      }
+    }
+  }
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
@@ -716,9 +916,37 @@ app.get("/api/ping", (_req, res) => {
 });
 
 // Auth routes
+app.get("/api/auth/setup_status", (_req, res) => {
+  return res.json({
+    ok: true,
+    needs_setup: !isAdminConfigured(),
+    brand_name: BRAND_NAME,
+    max_bots: MAX_BOTS_PER_INSTANCE,
+  });
+});
+
+app.post("/api/auth/setup", (req, res) => {
+  if (isAdminConfigured()) {
+    return res.status(403).json({ ok: false, error: "Admin password is already configured." });
+  }
+  const pw = String(req.body?.password ?? "");
+  const confirm = String(req.body?.confirm ?? pw);
+  if (pw.length < 6) {
+    return res.status(400).json({ ok: false, error: "Password must be at least 6 characters." });
+  }
+  if (pw !== confirm) {
+    return res.status(400).json({ ok: false, error: "Passwords do not match." });
+  }
+  adminPasswordHash = hashPassword(pw);
+  const token = createAdminSession();
+  setSessionCookie(res, req, token);
+  addLog("[AUTH] First-run admin password configured.", "info");
+  return res.json({ ok: true, is_admin: true, max_bots: MAX_BOTS_PER_INSTANCE });
+});
+
 app.post("/api/auth/login", (req, res) => {
-  if (!ADMIN_PASSWORD) {
-    return res.status(503).json({ ok: false, error: "ADMIN_PASSWORD is not configured on server" });
+  if (!isAdminConfigured()) {
+    return res.status(503).json({ ok: false, needs_setup: true, error: "Set your admin password first." });
   }
   const ip = clientIp(req);
   const [allowed, retryAfter] = checkLoginRateLimit(ip);
@@ -1470,6 +1698,75 @@ app.post("/api/backup/import", requireAdmin, (req, res) => {
   });
 });
 
+// Runtime settings & file.mamun upload/template APIs
+app.get("/api/settings", requireAdmin, (_req, res) => {
+  return res.json({ ok: true, settings: getPublicSettings() });
+});
+
+app.post("/api/settings/upload", requireAdmin, (req, res) => {
+  try {
+    let configMap = {};
+    let sourceLabel = "file.mamun";
+    if (typeof req.body?.content === "string") {
+      if (req.body.content.length > 32768) {
+        return res.status(400).json({ ok: false, error: "Config file too large (max 32 KB)." });
+      }
+      configMap = parseMamunConfig(req.body.content);
+      sourceLabel = String(req.body?.filename || "file.mamun");
+    } else if (req.body?.settings && typeof req.body.settings === "object" && !Array.isArray(req.body.settings)) {
+      configMap = req.body.settings;
+      sourceLabel = "settings_form";
+    } else {
+      return res.status(400).json({ ok: false, error: "Provide file.mamun content or settings object." });
+    }
+    const { applied, skipped } = applySettingsMap(configMap, sourceLabel);
+    if (!applied.length && !skipped.length) {
+      return res.status(400).json({ ok: false, error: "No valid keys found in file.mamun." });
+    }
+    addLog(`[SETTINGS] Loaded ${applied.length} setting(s) from ${runtimeConfigSource || sourceLabel}.`, "info");
+    return res.json({ ok: true, applied, skipped, settings: getPublicSettings() });
+  } catch (e) {
+    return res.status(400).json({ ok: false, error: e?.message || "Invalid file.mamun format." });
+  }
+});
+
+app.get("/api/settings/template", requireAdmin, (_req, res) => {
+  const lines = [
+    "# AURA FFX Runtime Configuration (file.mamun)",
+    "# Upload this file in Dashboard -> Settings",
+    `BRAND_NAME=${BRAND_NAME}`,
+    `MAX_BOTS=${MAX_BOTS_PER_INSTANCE}`,
+    `KEEP_ALIVE_URL=${KEEP_ALIVE_URL}`,
+    `KEEP_ALIVE_INTERVAL_MIN=${KEEP_ALIVE_INTERVAL_MIN}`,
+    `AUTO_JOIN_CLAN_ID=${AUTO_JOIN_CLAN_ID}`,
+    "# Optional: uncomment to update admin password (stored as scrypt hash only)",
+    "# ADMIN_PASSWORD=",
+    "",
+  ];
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+  res.setHeader("Content-Disposition", 'attachment; filename="file.mamun"');
+  return res.send(lines.join("\n"));
+});
+
+app.post("/api/settings/reset", requireAdmin, (_req, res) => {
+  BRAND_NAME = sanitizeBrand(process.env.BRAND_NAME || DEFAULT_BRAND);
+  BRAND_SLUG = makeBrandSlug(BRAND_NAME);
+  const envMax = Number.parseInt(process.env.MAX_BOTS || String(DEFAULT_MAX_BOTS), 10);
+  MAX_BOTS_PER_INSTANCE = Number.isFinite(envMax) ? Math.max(1, Math.min(32, envMax)) : DEFAULT_MAX_BOTS;
+  const envUrl = validatePublicHttpUrl(process.env.KEEP_ALIVE_URL || process.env.RENDER_EXTERNAL_URL || "");
+  KEEP_ALIVE_URL = envUrl && envUrl !== null ? envUrl : "";
+  const envMin = Number.parseInt(process.env.KEEP_ALIVE_INTERVAL_MIN || String(DEFAULT_PING_MIN), 10);
+  KEEP_ALIVE_INTERVAL_MIN = Number.isFinite(envMin) ? Math.max(1, Math.min(60, envMin)) : DEFAULT_PING_MIN;
+  AUTO_JOIN_CLAN_ID = /^\d{4,20}$/.test(String(process.env.AUTO_JOIN_CLAN_ID || "").trim())
+    ? String(process.env.AUTO_JOIN_CLAN_ID).trim()
+    : "";
+  runtimeConfigLoadedAt = 0;
+  runtimeConfigSource = "";
+  startSelfPing();
+  addLog("[SETTINGS] Reset runtime overrides to fixed defaults.", "info");
+  return res.json({ ok: true, settings: getPublicSettings() });
+});
+
 // 404 fallback for unknown API routes
 app.use("/api/*", (_req, res) => {
   res.status(404).json({ ok: false, error: "Not found" });
@@ -1485,6 +1782,10 @@ app.use((err, _req, res, _next) => {
 });
 
 function startSelfPing() {
+  if (selfPingTimer) {
+    clearInterval(selfPingTimer);
+    selfPingTimer = null;
+  }
   if (!KEEP_ALIVE_URL) return;
   const target = `${KEEP_ALIVE_URL}/api/ping`;
   const intervalMs = KEEP_ALIVE_INTERVAL_MIN * 60 * 1000;
@@ -1500,15 +1801,15 @@ function startSelfPing() {
       lastPingStatus = 0;
     }
   };
-  const timer = setInterval(ping, intervalMs);
-  if (typeof timer.unref === "function") timer.unref();
+  selfPingTimer = setInterval(ping, intervalMs);
+  if (typeof selfPingTimer.unref === "function") selfPingTimer.unref();
   console.log(`[AURA FFX] Self-ping enabled -> ${target} every ${KEEP_ALIVE_INTERVAL_MIN}m`);
 }
 
 app.listen(PORT, HOST, () => {
   console.log(`[AURA FFX] Web Server online at http://${HOST}:${PORT} (MAX_BOTS=${MAX_BOTS_PER_INSTANCE})`);
-  if (!ADMIN_PASSWORD) {
-    console.warn("[AURA FFX] ADMIN_PASSWORD env var is NOT set — logins will return 503 until configured.");
+  if (!isAdminConfigured()) {
+    console.warn("[AURA FFX] ADMIN_PASSWORD is not set — open the web console to complete first-run setup.");
   }
   startSelfPing();
 });

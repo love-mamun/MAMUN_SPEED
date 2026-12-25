@@ -1,23 +1,28 @@
 services:
   - type: web
     name: aura-ffx-console
-    runtime: node
+    runtime: python
     plan: free
     region: singapore
-    buildCommand: npm install
-    startCommand: npm start
+    buildCommand: pip install -r requirements.txt
+    startCommand: python app.py
     healthCheckPath: /api/ping
     autoDeploy: true
     envVars:
-      - key: NODE_ENV
-        value: production
-      - key: HOST
-        value: "0.0.0.0"
+      # Fixed non-secret defaults (also baked into app.py and server.js)
+      - key: PYTHON_VERSION
+        value: "3.11.9"
       - key: MAX_BOTS
         value: "8"
       - key: KEEP_ALIVE_INTERVAL_MIN
         value: "10"
       - key: BRAND_NAME
         value: AURA FFX
+      # Secret: set in Render dashboard, or leave blank to claim on first launch / load via file.mamun
       - key: ADMIN_PASSWORD
+        sync: false
+      # Runtime optional (also uploadable via Dashboard -> Settings -> file.mamun)
+      - key: KEEP_ALIVE_URL
+        sync: false
+      - key: AUTO_JOIN_CLAN_ID
         sync: false

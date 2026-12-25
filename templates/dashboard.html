@@ -783,12 +783,12 @@ html[data-theme="light"] .empty-standby{
 .msg.ok{display:block;background:var(--emerald-bg);color:var(--emerald)}
 .msg.err{display:block;background:var(--danger-bg);color:var(--danger)}
 
-/* iOS-26 Floating Liquid Glass Capsule Bottom Dock (3 Tabs) */
+/* iOS-26 Floating Liquid Glass Capsule Bottom Dock (4 Tabs) */
 .nav{
   position:fixed;left:50%;transform:translate3d(-50%,0,0);
   bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:160;
-  width:min(380px,calc(100% - 24px));padding:5px;border-radius:999px;
-  display:grid;grid-template-columns:repeat(3,1fr);gap:3px;
+  width:min(440px,calc(100% - 24px));padding:5px;border-radius:999px;
+  display:grid;grid-template-columns:repeat(4,1fr);gap:3px;
   background:var(--dock-bg);border:1px solid var(--rim);
   box-shadow:0 16px 36px -14px rgba(0,0,0,0.68),inset 0 1px 0 rgba(255,255,255,0.16);
 }
@@ -1422,6 +1422,37 @@ html[data-theme="light"][data-accent="emerald"]{
 }
 .toast-undo-btn:hover{filter:brightness(1.12)}
 
+/* ===== Settings / file.mamun Upload ===== */
+.mamun-drop{
+  border:1.5px dashed var(--rim);border-radius:18px;padding:22px 16px;text-align:center;
+  background:var(--input-bg);cursor:pointer;transition:border-color .18s ease,background .18s ease;
+  margin-top:10px;
+}
+.mamun-drop:hover,.mamun-drop.drag{border-color:var(--accent-bd);background:var(--emerald-bg)}
+.mamun-drop i{font-size:22px;color:var(--emerald);margin-bottom:8px;display:block}
+.mamun-drop b{display:block;font-size:13.5px;font-weight:720;color:var(--text)}
+.mamun-drop span{display:block;font-size:11.5px;color:var(--text-3);margin-top:3px}
+.cfg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}
+@media(max-width:560px){.cfg-grid{grid-template-columns:1fr}}
+.cfg-item{
+  padding:10px 12px;border-radius:14px;border:1px solid var(--hairline);background:var(--input-bg);
+  min-width:0;
+}
+.cfg-item .ck{font-size:10px;font-weight:740;letter-spacing:.06em;text-transform:uppercase;color:var(--text-3)}
+.cfg-item .cv{font-size:13px;font-weight:680;color:var(--text);margin-top:3px;word-break:break-all;font-variant-numeric:tabular-nums}
+.cfg-item .cv.ok{color:var(--emerald)}.cfg-item .cv.warn{color:#f59e0b}
+.cfg-result{margin-top:10px;font-size:12px;color:var(--text-2);line-height:1.5;display:none}
+.cfg-result.show{display:block}
+.cfg-form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}
+@media(max-width:560px){.cfg-form-grid{grid-template-columns:1fr}}
+.cfg-field label{display:block;font-size:10.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--text-3);margin-bottom:5px}
+.cfg-field input{
+  width:100%;height:42px;padding:0 12px;border-radius:12px;border:1px solid var(--hairline);
+  background:var(--input-bg);color:var(--text);font-size:13.5px;font-family:inherit;outline:0;
+}
+.cfg-field input:focus{border-color:var(--accent-bd);box-shadow:var(--focus-ring)}
+.cfg-field.full{grid-column:1 / -1}
+
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
 </style>
@@ -1727,13 +1758,97 @@ html[data-theme="light"][data-accent="emerald"]{
         </div>
     </div>
 
+    <!-- SETTINGS -->
+    <div class="tab-page" id="page-settings">
+        <div class="card">
+            <div class="card-head" style="margin-bottom:6px">
+                <div class="card-ic"><i class="fa-solid fa-file-arrow-up"></i></div>
+                <div style="min-width:0">
+                    <div class="card-title">Load file.mamun</div>
+                    <div class="card-sub-inline">Upload runtime settings (self-ping URL, bot cap, brand, clan ID, optional admin key)</div>
+                </div>
+            </div>
+            <div class="mamun-drop" id="mamun-drop" onclick="triggerMamunUpload()"
+                 ondragover="event.preventDefault();this.classList.add('drag')"
+                 ondragleave="this.classList.remove('drag')"
+                 ondrop="handleMamunDrop(event)">
+                <i class="fa-solid fa-cloud-arrow-up"></i>
+                <b>Tap or drop file.mamun here</b>
+                <span>Supports KEY=VALUE (.mamun / .env / .txt) or JSON format · max 32 KB</span>
+                <input type="file" id="mamun-file-input" accept=".mamun,.env,.json,.txt,text/plain,application/json" hidden onchange="handleMamunFile(event)">
+            </div>
+            <div class="backup-card-grid">
+                <button type="button" class="bk-btn pri" onclick="triggerMamunUpload()"><i class="fa-solid fa-upload"></i>Upload .mamun</button>
+                <button type="button" class="bk-btn" onclick="downloadMamunTemplate()"><i class="fa-solid fa-file-arrow-down"></i>Download Template</button>
+                <button type="button" class="bk-btn" onclick="resetRuntimeSettings()"><i class="fa-solid fa-rotate-left"></i>Reset Defaults</button>
+            </div>
+            <div class="cfg-result" id="mamun-result"></div>
+        </div>
+
+        <div class="card">
+            <div class="card-head" style="margin-bottom:6px">
+                <div class="card-ic"><i class="fa-solid fa-sliders"></i></div>
+                <div style="min-width:0">
+                    <div class="card-title">Active Configuration</div>
+                    <div class="card-sub-inline">Fixed defaults + live runtime overrides loaded from file.mamun</div>
+                </div>
+            </div>
+            <div class="cfg-grid" id="cfg-status-grid">
+                <div class="cfg-item"><div class="ck">Brand Name</div><div class="cv" id="cfg-brand-v">—</div></div>
+                <div class="cfg-item"><div class="ck">Max Bots</div><div class="cv" id="cfg-max-v">—</div></div>
+                <div class="cfg-item"><div class="ck">Self-Ping URL</div><div class="cv" id="cfg-url-v">Not set</div></div>
+                <div class="cfg-item"><div class="ck">Ping Interval</div><div class="cv" id="cfg-int-v">10m</div></div>
+                <div class="cfg-item"><div class="ck">Auto Clan ID</div><div class="cv" id="cfg-clan-v">None</div></div>
+                <div class="cfg-item"><div class="ck">Admin Password</div><div class="cv" id="cfg-pw-v">—</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-head" style="margin-bottom:6px">
+                <div class="card-ic"><i class="fa-solid fa-pen-to-square"></i></div>
+                <div style="min-width:0">
+                    <div class="card-title">Quick Edit</div>
+                    <div class="card-sub-inline">Update non-secret runtime values directly without re-uploading</div>
+                </div>
+            </div>
+            <form onsubmit="saveQuickSettings(event)">
+                <div class="cfg-form-grid">
+                    <div class="cfg-field full">
+                        <label for="set-url">Keep-Alive URL (Render self-ping)</label>
+                        <input id="set-url" type="url" placeholder="https://your-app.onrender.com">
+                    </div>
+                    <div class="cfg-field">
+                        <label for="set-brand">Brand Name</label>
+                        <input id="set-brand" type="text" maxlength="36" placeholder="AURA FFX">
+                    </div>
+                    <div class="cfg-field">
+                        <label for="set-max">Max Bots (1–32)</label>
+                        <input id="set-max" type="number" min="1" max="32" value="8">
+                    </div>
+                    <div class="cfg-field">
+                        <label for="set-int">Ping Interval Min (1–60)</label>
+                        <input id="set-int" type="number" min="1" max="60" value="10">
+                    </div>
+                    <div class="cfg-field">
+                        <label for="set-clan">Auto Join Clan ID (optional)</label>
+                        <input id="set-clan" type="text" inputmode="numeric" placeholder="e.g. 3012345678">
+                    </div>
+                </div>
+                <div class="backup-card-grid" style="grid-template-columns:1fr;margin-top:12px">
+                    <button type="submit" class="bk-btn pri"><i class="fa-solid fa-floppy-disk"></i>Save Settings</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
 </div>
 
-<!-- Bottom Floating Capsule Dock (3 Tabs) -->
+<!-- Bottom Floating Capsule Dock (4 Tabs) -->
 <nav class="nav" aria-label="Primary navigation">
     <button class="nav-btn active" data-tab="home" onclick="switchTab('home',this)"><i class="fa-solid fa-house"></i>Home</button>
     <button class="nav-btn" data-tab="activity" onclick="switchTab('activity',this)"><i class="fa-solid fa-wave-square"></i>Activity</button>
     <button class="nav-btn" data-tab="guild" onclick="switchTab('guild',this)"><i class="fa-solid fa-shield-halved"></i>Guild</button>
+    <button class="nav-btn" data-tab="settings" onclick="switchTab('settings',this)"><i class="fa-solid fa-gear"></i>Settings</button>
 </nav>
 
 <!-- Squad Info Modal -->
@@ -2085,7 +2200,158 @@ function switchTab(name, btn){
     if(pg) pg.classList.add("active");
     if(name === "activity") renderActivityTab();
     if(name === "guild") renderGuildTab();
+    if(name === "settings") loadSettings();
     window.scrollTo(0, 0);
+}
+
+function renderSettingsView(s){
+    if(!s) return;
+    const setText = (id, v, cls) => {
+        const el = document.getElementById(id);
+        if(!el) return;
+        el.innerText = v;
+        el.className = "cv" + (cls ? " " + cls : "");
+    };
+    setText("cfg-brand-v", s.brand_name || "AURA FFX");
+    setText("cfg-max-v", String(s.max_bots || 8) + " bots");
+    setText("cfg-url-v", s.keep_alive_url || "Not set", s.keep_alive_url ? "ok" : "warn");
+    setText("cfg-int-v", String(s.keep_alive_interval_min || 10) + " min");
+    setText("cfg-clan-v", s.auto_join_clan_id || "None");
+    const pwLbl = s.admin_password_source === "env"
+        ? "Set via server env"
+        : (s.admin_password_source === "file_or_setup" ? "Set (hashed)" : "Not set");
+    setText("cfg-pw-v", pwLbl, s.admin_password_source === "unset" ? "warn" : "ok");
+
+    const setVal = (id, v) => { const el = document.getElementById(id); if(el) el.value = v; };
+    setVal("set-url", s.keep_alive_url || "");
+    setVal("set-brand", s.brand_name || "AURA FFX");
+    setVal("set-max", String(s.max_bots || 8));
+    setVal("set-int", String(s.keep_alive_interval_min || 10));
+    setVal("set-clan", s.auto_join_clan_id || "");
+}
+
+async function loadSettings(){
+    try{
+        const r = await fetch("/api/settings");
+        const d = await r.json();
+        if(d && d.ok) renderSettingsView(d.settings);
+    }catch(e){}
+}
+
+function triggerMamunUpload(){
+    const inp = document.getElementById("mamun-file-input");
+    if(inp){ inp.value = ""; inp.click(); }
+}
+
+function handleMamunDrop(ev){
+    ev.preventDefault();
+    const drop = document.getElementById("mamun-drop");
+    if(drop) drop.classList.remove("drag");
+    const file = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
+    if(file) uploadMamunFileObj(file);
+}
+
+function handleMamunFile(ev){
+    const file = ev.target.files && ev.target.files[0];
+    if(file) uploadMamunFileObj(file);
+}
+
+function _showMamunResult(applied, skipped, errMsg){
+    const el = document.getElementById("mamun-result");
+    if(!el) return;
+    el.classList.add("show");
+    if(errMsg){
+        el.innerText = "Error: " + errMsg;
+        return;
+    }
+    const parts = [];
+    if(applied && applied.length) parts.push("Loaded: " + applied.join(", "));
+    if(skipped && skipped.length) parts.push("Skipped: " + skipped.join(", "));
+    el.innerText = parts.join(" | ") || "Done.";
+}
+
+async function uploadMamunFileObj(file){
+    if(file.size > 32768){
+        toast("file.mamun too large (max 32 KB)", "error");
+        _showMamunResult([], [], "File exceeds 32 KB limit.");
+        return;
+    }
+    try{
+        const content = await file.text();
+        const r = await fetch("/api/settings/upload", {
+            method:"POST",
+            headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({filename:file.name || "file.mamun", content:content})
+        });
+        const d = await r.json();
+        if(d.ok){
+            renderSettingsView(d.settings);
+            _showMamunResult(d.applied, d.skipped, "");
+            toast("Loaded " + (d.applied || []).length + " setting(s) from " + (file.name || "file.mamun"), "success");
+            await loadMe();
+            fetchHealthStatus(false);
+        }else{
+            _showMamunResult([], [], d.error || "Upload failed");
+            toast(d.error || "Upload failed", "error");
+        }
+    }catch(e){
+        _showMamunResult([], [], "Could not read file");
+        toast("Could not read file", "error");
+    }
+}
+
+async function saveQuickSettings(ev){
+    ev.preventDefault();
+    const payload = {
+        settings:{
+            KEEP_ALIVE_URL: (document.getElementById("set-url")?.value || "").trim(),
+            BRAND_NAME: (document.getElementById("set-brand")?.value || "").trim(),
+            MAX_BOTS: (document.getElementById("set-max")?.value || "8").trim(),
+            KEEP_ALIVE_INTERVAL_MIN: (document.getElementById("set-int")?.value || "10").trim(),
+            AUTO_JOIN_CLAN_ID: (document.getElementById("set-clan")?.value || "").trim()
+        }
+    };
+    try{
+        const r = await fetch("/api/settings/upload", {
+            method:"POST",
+            headers:{"Content-Type":"application/json"},
+            body:JSON.stringify(payload)
+        });
+        const d = await r.json();
+        if(d.ok){
+            renderSettingsView(d.settings);
+            _showMamunResult(d.applied, d.skipped, "");
+            toast("Settings saved", "success");
+            await loadMe();
+            fetchHealthStatus(false);
+        }else{
+            _showMamunResult([], [], d.error || "Save failed");
+            toast(d.error || "Save failed", "error");
+        }
+    }catch(e){
+        toast("Network error", "error");
+    }
+}
+
+function downloadMamunTemplate(){
+    window.location.href = "/api/settings/template";
+    toast("Downloading file.mamun template…", "info");
+}
+
+async function resetRuntimeSettings(){
+    try{
+        const r = await fetch("/api/settings/reset", {method:"POST"});
+        const d = await r.json();
+        if(d.ok){
+            renderSettingsView(d.settings);
+            _showMamunResult(["Reset to defaults"], [], "");
+            toast("Settings reset to defaults", "info");
+            await loadMe();
+            fetchHealthStatus(false);
+        }
+    }catch(e){
+        toast("Reset failed", "error");
+    }
 }
 
 async function loadMe(){

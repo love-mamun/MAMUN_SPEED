@@ -219,16 +219,23 @@ html[data-theme="light"] .cta{box-shadow:0 14px 28px -12px rgba(0,0,0,0.34)}
 <main class="page">
   <section class="vault">
     <div class="vault-logo-wrap"><img src="/assets/aura-brand-logo.jpg" alt="AURA FFX" class="vault-logo"><div class="vault-brand-meta"><div class="eyebrow"><i class="fa-solid fa-shield-halved"></i> Private Console</div><h1 class="brand-title"><span>AURA FFX</span></h1></div></div>
-    <p class="lead-copy">Enter your admin key to access guild launches, account activity, and live guild details.</p>
+    <p class="lead-copy" id="lead-copy">Enter your admin key to access guild launches, account activity, and live guild details.</p>
 
     <form onsubmit="submitForm(event)">
-      <div class="field-label"><span>Admin Password</span><span>Encrypted</span></div>
+      <div class="field-label"><span id="pw-label">Admin Password</span><span id="pw-badge">Encrypted</span></div>
       <div class="input-shell">
         <i class="fa-solid fa-key lead-ic"></i>
         <input id="password" type="password" placeholder="Enter password" autocomplete="current-password" required aria-label="Admin password">
         <button type="button" class="eye-btn" id="pw-toggle" aria-label="Show password" aria-pressed="false">
           <i class="fa-solid fa-eye"></i>
         </button>
+      </div>
+      <div id="confirm-wrap" style="display:none;margin-top:12px">
+        <div class="field-label"><span>Confirm Password</span><span>Min 6 chars</span></div>
+        <div class="input-shell">
+          <i class="fa-solid fa-shield-halved lead-ic"></i>
+          <input id="confirm-password" type="password" placeholder="Re-enter password" autocomplete="new-password" aria-label="Confirm admin password">
+        </div>
       </div>
       <div id="err" class="err" role="alert" aria-live="polite"></div>
       <button class="cta" type="submit" id="submit-btn">
@@ -246,6 +253,8 @@ html[data-theme="light"] .cta{box-shadow:0 14px 28px -12px rgba(0,0,0,0.34)}
 </main>
 
 <script>
+var _needsSetup = false;
+
 document.getElementById("pw-toggle").addEventListener("click",function(){
   var pw=document.getElementById("password"),btn=this,visible=pw.type==="password";
   pw.type=visible?"text":"password";
@@ -254,28 +263,76 @@ document.getElementById("pw-toggle").addEventListener("click",function(){
   btn.innerHTML=visible?'<i class="fa-solid fa-eye-slash"></i>':'<i class="fa-solid fa-eye"></i>';
 });
 
+function _applySetupMode(on){
+  _needsSetup = Boolean(on);
+  var cw = document.getElementById("confirm-wrap");
+  var ci = document.getElementById("confirm-password");
+  var lbl = document.getElementById("pw-label");
+  var bdg = document.getElementById("pw-badge");
+  var lead = document.getElementById("lead-copy");
+  var pw = document.getElementById("password");
+  var btn = document.getElementById("submit-btn");
+  if(_needsSetup){
+    cw.style.display = "block";
+    ci.required = true;
+    lbl.innerText = "Create Admin Password";
+    bdg.innerText = "First Run";
+    lead.innerText = "Set your admin password once to lock this console. After unlocking, you can upload file.mamun in Settings.";
+    pw.setAttribute("autocomplete","new-password");
+    pw.placeholder = "Choose password (min 6 chars)";
+    btn.innerHTML = '<span>Save &amp; Unlock</span><i class="fa-solid fa-lock"></i>';
+  }else{
+    cw.style.display = "none";
+    ci.required = false;
+    lbl.innerText = "Admin Password";
+    bdg.innerText = "Encrypted";
+    lead.innerText = "Enter your admin key to access guild launches, account activity, and live guild details.";
+    pw.setAttribute("autocomplete","current-password");
+    pw.placeholder = "Enter password";
+    btn.innerHTML = '<span>Unlock Console</span><i class="fa-solid fa-arrow-right"></i>';
+  }
+}
+
+(async function(){
+  try{
+    var r = await fetch("/api/auth/setup_status");
+    var d = await r.json();
+    if(d && d.needs_setup) _applySetupMode(true);
+  }catch(e){}
+})();
+
 async function submitForm(e){
   e.preventDefault();
   var password=document.getElementById("password").value;
+  var confirmPw=document.getElementById("confirm-password").value;
   var err=document.getElementById("err");
   var btn=document.getElementById("submit-btn");
   err.innerText="";
+  if(_needsSetup && password !== confirmPw){
+    err.innerText="Passwords do not match";
+    return;
+  }
   btn.disabled=true;
-  btn.innerHTML='<i class="fa-solid fa-circle-notch fa-spin"></i><span>Verifying...</span>';
+  btn.innerHTML='<i class="fa-solid fa-circle-notch fa-spin"></i><span>' + (_needsSetup ? "Saving..." : "Verifying...") + '</span>';
   try{
-    var r=await fetch("/api/auth/login",{
+    var endpoint = _needsSetup ? "/api/auth/setup" : "/api/auth/login";
+    var payload = _needsSetup ? {password:password,confirm:confirmPw} : {password:password};
+    var r=await fetch(endpoint,{
       method:"POST",
       headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({password:password})
+      body:JSON.stringify(payload)
     });
     var d=await r.json();
     if(d.ok){location.href="/dashboard";return;}
+    if(d.needs_setup){_applySetupMode(true);}
     err.innerText=d.error||"Invalid password";
   }catch(ex){
     err.innerText="Network error";
   }finally{
     btn.disabled=false;
-    btn.innerHTML='<span>Unlock Console</span><i class="fa-solid fa-arrow-right"></i>';
+    btn.innerHTML=_needsSetup
+      ? '<span>Save &amp; Unlock</span><i class="fa-solid fa-lock"></i>'
+      : '<span>Unlock Console</span><i class="fa-solid fa-arrow-right"></i>';
   }
 }
 </script>
