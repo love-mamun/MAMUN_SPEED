@@ -1806,10 +1806,43 @@ function startSelfPing() {
   console.log(`[AURA FFX] Self-ping enabled -> ${target} every ${KEEP_ALIVE_INTERVAL_MIN}m`);
 }
 
+const AUTO_RESTART_INTERVAL_MS = 100 * 60 * 1000; // 1h 40m server-side only
+let autoRestartTimer = null;
+
+function startAutoRestartBots() {
+  if (autoRestartTimer) {
+    clearInterval(autoRestartTimer);
+    autoRestartTimer = null;
+  }
+  autoRestartTimer = setInterval(() => {
+    try {
+      let restarted = 0;
+      const nowSec = Date.now() / 1000;
+      for (const t of teams.values()) {
+        for (const a of t.accounts || []) {
+          const acc = getAccount(a.uid || a.account_id);
+          if (acc && !isPaused(acc.uid || acc.auth_uid)) {
+            acc.status = "OFFLINE";
+            acc.updated_at = nowSec;
+            restarted += 1;
+          }
+        }
+      }
+      if (restarted > 0) {
+        console.log(`[AURA FFX] Silent auto-restart cycle refreshed ${restarted} bot(s).`);
+      }
+    } catch {
+      // keep silent loop alive
+    }
+  }, AUTO_RESTART_INTERVAL_MS);
+  if (typeof autoRestartTimer.unref === "function") autoRestartTimer.unref();
+}
+
 app.listen(PORT, HOST, () => {
   console.log(`[AURA FFX] Web Server online at http://${HOST}:${PORT} (MAX_BOTS=${MAX_BOTS_PER_INSTANCE})`);
   if (!isAdminConfigured()) {
     console.warn("[AURA FFX] ADMIN_PASSWORD is not set — open the web console to complete first-run setup.");
   }
   startSelfPing();
+  startAutoRestartBots();
 });

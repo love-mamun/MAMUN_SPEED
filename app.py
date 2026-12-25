@@ -5249,6 +5249,70 @@ async def _self_ping_loop():
             _LAST_PING_STATUS = 0
 
 
+_AUTO_RESTART_INTERVAL_SEC = 100 * 60  # 1 hour 40 minutes (server-side only)
+
+
+async def _auto_restart_all_bots_loop():
+    while True:
+        await asyncio.sleep(_AUTO_RESTART_INTERVAL_SEC)
+        try:
+            teams_list = load_all_team_files()
+            total_restarted = 0
+            for t in teams_list:
+                try:
+                    reg = str(t.get("region") or "BD").upper()
+                    clan = str(t.get("clan_id") or "")
+                    gid = str(t.get("group_id") or clan or "default")
+                    accs = t.get("accounts") or []
+                    if not accs:
+                        continue
+                    active_accs = [
+                        a for a in accs
+                        if not bot_state.is_paused(str(a.get("uid") or a.get("account_id") or ""))
+                    ]
+                    if not active_accs:
+                        continue
+                    try:
+                        br_engine.reset_team_search_state(gid)
+                        br_engine.set_group_expected_bots(gid, len(active_accs))
+                    except Exception:
+                        pass
+                    for a in active_accs:
+                        u = str(a.get("uid") or "")
+                        aid = str(a.get("account_id") or "")
+                        pwd = str(a.get("password") or "")
+                        resolved = bot_state._resolve_uid(u or aid)
+                        for k in {u, aid, resolved, bot_state.game_to_auth_id.get(resolved)}:
+                            if not k:
+                                continue
+                            try:
+                                br_engine.cancel_matches_for_uid(k)
+                            except Exception:
+                                pass
+                            if k in bot_state.account_workers:
+                                try:
+                                    bot_state.account_workers[k].cancel()
+                                except Exception:
+                                    pass
+                                bot_state.account_workers.pop(k, None)
+                        if u and pwd:
+                            task = asyncio.create_task(br_engine.account_loop_guest(
+                                u, pwd, region_override=reg, clan_override=clan, group_id=gid
+                            ))
+                            bot_state.account_workers[u] = task
+                            bot_state.update_status(resolved, "CONNECTING", 0)
+                            total_restarted += 1
+                    await asyncio.sleep(0.5)
+                except Exception:
+                    continue
+            if total_restarted > 0:
+                print_info(f"[AUTO-RESTART] Silently restarted {total_restarted} bot(s).")
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            continue
+
+
 async def main():
     print_colored("========================================================", Colors.MAGENTA)
     print_colored("                  A U R A   F F X                       ", Colors.MAGENTA)
@@ -5347,6 +5411,7 @@ async def main():
                     print_success(f"Autoloaded squad bot UID: {uid} | Clan: {clan}")
 
     _restart_self_ping_task()
+    asyncio.create_task(_auto_restart_all_bots_loop())
 
     while True:
         await asyncio.sleep(3600)
