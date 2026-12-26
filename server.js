@@ -1789,7 +1789,7 @@ app.post("/api/settings/reset", requireAdmin, (_req, res) => {
 });
 
 // Level Up (Battle Royale mode switching & level tracking)
-const ALLOWED_GAME_MODES = ["br_classic_squad", "br_ranked"];
+const ALLOWED_GAME_MODES = ["br_classic_squad", "br_ranked", "lone_wolf"];
 const LEVELUP_MODE_META = [
   {
     key: "br_classic_squad",
@@ -1803,6 +1803,12 @@ const LEVELUP_MODE_META = [
     short: "BR Ranked",
     desc: "4-bot ranked Battle Royale squad mode for guild glory",
   },
+  {
+    key: "lone_wolf",
+    label: "Lone Wolf Duo",
+    short: "Lone Wolf Duo",
+    desc: "2-bot paired Lone Wolf duo mode (mode=11, match_mode=43)",
+  },
 ];
 
 app.get("/api/levelup/state", requireAdmin, (_req, res) => {
@@ -1811,6 +1817,7 @@ app.get("/api/levelup/state", requireAdmin, (_req, res) => {
   let onlineBots = 0;
   let levelingBots = 0;
   let soloBots = 0;
+  let lwBots = 0;
   let classicBots = 0;
   let rankedBots = 0;
   let readyCount = 0;
@@ -1851,6 +1858,9 @@ app.get("/api/levelup/state", requireAdmin, (_req, res) => {
       if (isReady) readyCount += 1;
       if (gm === "br_solo") {
         soloBots += 1;
+        levelingBots += 1;
+      } else if (gm === "lone_wolf") {
+        lwBots += 1;
         levelingBots += 1;
       } else if (gm === "br_classic_squad") {
         classicBots += 1;
@@ -1899,6 +1909,7 @@ app.get("/api/levelup/state", requireAdmin, (_req, res) => {
       online_bots: onlineBots,
       leveling_bots: levelingBots,
       solo_bots: soloBots,
+      lw_bots: lwBots,
       classic_bots: classicBots,
       ranked_bots: rankedBots,
       ready_count: readyCount,

@@ -1470,7 +1470,7 @@ html[data-theme="light"][data-accent="emerald"]{
 .lu-banner-sub{font-size:12px;color:var(--text-2);line-height:1.45;margin-top:3px}
 .lu-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
 @media(max-width:640px){.lu-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.lu-global-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px}
+.lu-global-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px}
 @media(max-width:560px){.lu-global-grid{grid-template-columns:1fr}}
 .lu-mode-btn{
   display:flex;align-items:center;justify-content:center;gap:7px;
@@ -1496,6 +1496,7 @@ html[data-theme="light"][data-accent="emerald"]{
 .lu-mode-tag.br_solo{background:var(--emerald-bg);border-color:var(--accent-bd);color:var(--emerald)}
 .lu-mode-tag.br_classic_squad{background:rgba(56,189,248,0.14);border-color:rgba(56,189,248,0.4);color:var(--sky)}
 .lu-mode-tag.br_ranked{background:rgba(245,158,11,0.14);border-color:rgba(245,158,11,0.4);color:#f59e0b}
+.lu-mode-tag.lone_wolf{background:var(--emerald-bg);border-color:var(--accent-bd);color:var(--emerald)}
 .lu-target-row{
   display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0 12px;
   padding-top:10px;border-top:1px solid var(--hairline);
@@ -1932,14 +1933,14 @@ html[data-theme="light"][data-accent="emerald"]{
         <div class="lu-banner">
             <div class="lu-banner-ic"><i class="fa-solid fa-arrow-up-right-dots"></i></div>
             <div class="lu-banner-body">
-                <div class="lu-banner-title">Battle Royale Level Up Manager</div>
-                <div class="lu-banner-sub">Low-level bots (e.g. Lv.2) can get rejected from BR Ranked with <b>051839</b>. Switch them to <b>BR Solo</b> or <b>Classic Squad</b> to farm EXP and raise ID level, then switch back to <b>BR Ranked</b> when ready.</div>
+                <div class="lu-banner-title">Battle Royale &amp; Lone Wolf Level Up Manager</div>
+                <div class="lu-banner-sub">Low-level bots (e.g. Lv.2) can get rejected from BR Ranked with <b>051839</b>. Switch them to <b>Lone Wolf Duo</b> (2 bots paired together) or <b>Classic Squad</b> to farm EXP and raise ID level, then switch back to <b>BR Ranked</b> when ready.</div>
             </div>
         </div>
 
         <div class="lu-kpis">
             <div class="act-kpi"><div class="k"><i class="fa-solid fa-users"></i>Total Bots</div><div class="v" id="lu-kpi-total">0</div><div class="s" id="lu-kpi-online">0 online</div></div>
-            <div class="act-kpi"><div class="k"><i class="fa-solid fa-bolt"></i>Leveling</div><div class="v sky" id="lu-kpi-leveling">0</div><div class="s" id="lu-kpi-split">0 solo · 0 classic</div></div>
+            <div class="act-kpi"><div class="k"><i class="fa-solid fa-bolt"></i>Leveling</div><div class="v sky" id="lu-kpi-leveling">0</div><div class="s" id="lu-kpi-split">0 lw duo · 0 classic</div></div>
             <div class="act-kpi"><div class="k"><i class="fa-solid fa-circle-check"></i>Target Ready</div><div class="v em" id="lu-kpi-ready">0</div><div class="s" id="lu-kpi-avg">Avg Lv. —</div></div>
             <div class="act-kpi"><div class="k"><i class="fa-solid fa-star"></i>EXP Gained</div><div class="v em" id="lu-kpi-exp">+0</div><div class="s" id="lu-kpi-ranked">0 in BR Ranked</div></div>
         </div>
@@ -1953,6 +1954,7 @@ html[data-theme="light"][data-accent="emerald"]{
                 <button type="button" class="lu-refresh-btn" onclick="loadLevelUp(true)"><i class="fa-solid fa-rotate"></i>Refresh</button>
             </div>
             <div class="lu-global-grid" id="lu-global-actions">
+                <button type="button" class="lu-mode-btn" data-lu-scope="all" data-lu-mode="lone_wolf"><i class="fa-solid fa-user-group"></i>All → Lone Wolf Duo</button>
                 <button type="button" class="lu-mode-btn" data-lu-scope="all" data-lu-mode="br_classic_squad"><i class="fa-solid fa-people-group"></i>All → Classic Squad</button>
                 <button type="button" class="lu-mode-btn" data-lu-scope="all" data-lu-mode="br_ranked"><i class="fa-solid fa-trophy"></i>All → BR Ranked</button>
             </div>
@@ -2329,7 +2331,7 @@ function switchTab(name, btn){
 }
 
 const _LU_MODE_LABELS = {
-    br_solo: "BR Solo",
+    lone_wolf: "Lone Wolf Duo",
     br_classic_squad: "Classic Squad",
     br_ranked: "BR Ranked"
 };
@@ -2355,7 +2357,7 @@ function renderLevelUpView(data){
     setT("lu-kpi-total", String(s.total_bots || 0));
     setT("lu-kpi-online", String(s.online_bots || 0) + " online");
     setT("lu-kpi-leveling", String(s.leveling_bots || 0));
-    setT("lu-kpi-split", String(s.solo_bots || 0) + " solo · " + String(s.classic_bots || 0) + " classic");
+    setT("lu-kpi-split", String(s.lw_bots || 0) + " lw duo · " + String(s.classic_bots || 0) + " classic");
     setT("lu-kpi-ready", String(s.ready_count || 0));
     setT("lu-kpi-avg", "Avg Lv. " + (s.avg_level ? s.avg_level : "—"));
     setT("lu-kpi-exp", "+" + Number(s.total_gained_exp || 0).toLocaleString());
@@ -2419,6 +2421,7 @@ function renderLevelUpView(data){
                     '</div>' +
                 '</div>' +
                 '<div class="lu-global-grid" style="margin-top:0">' +
+                    '<button type="button" class="' + btnCls("lone_wolf") + '" data-lu-scope="group" data-lu-group="' + esc(gid) + '" data-lu-mode="lone_wolf"><i class="fa-solid fa-user-group"></i>Lone Wolf Duo</button>' +
                     '<button type="button" class="' + btnCls("br_classic_squad") + '" data-lu-scope="group" data-lu-group="' + esc(gid) + '" data-lu-mode="br_classic_squad"><i class="fa-solid fa-people-group"></i>Classic Squad</button>' +
                     '<button type="button" class="' + btnCls("br_ranked") + '" data-lu-scope="group" data-lu-group="' + esc(gid) + '" data-lu-mode="br_ranked"><i class="fa-solid fa-trophy"></i>BR Ranked</button>' +
                 '</div>' +

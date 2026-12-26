@@ -4064,7 +4064,7 @@ async def api_teams(request):
         squad_mode = str(t.get("game_mode") or br_engine.get_group_mode(squad_gid) or "br_ranked")
         if squad_mode == "br_solo":
             squad_mode = "br_classic_squad"
-        if squad_mode not in ("br_ranked", "br_classic_squad"):
+        if squad_mode not in ("br_ranked", "br_classic_squad", "lone_wolf"):
             squad_mode = "br_ranked"
         try:
             squad_target_lv = max(2, min(100, int(t.get("target_level") or 8)))
@@ -4337,21 +4337,46 @@ async def api_backup_import(request):
     })
 
 
+def _effective_launch_group_id(base_gid: str, mode_key: str, idx: int, total_bots: int):
+    if mode_key == "lone_wolf" and total_bots >= 2:
+        pair_no = (idx // 2) + 1
+        sub_sz = min(2, max(1, total_bots - (pair_no - 1) * 2))
+        return f"{base_gid}__lw{pair_no}", sub_sz
+    return base_gid, max(1, total_bots)
+
+
 def _restart_team_accounts(t: dict) -> int:
     """Cancel existing workers/matches for a team dict and respawn fresh loops."""
     reg = str(t.get("region") or "BD").upper()
     clan = str(t.get("clan_id") or "")
     gid = str(t.get("group_id") or clan or "default")
+    gm = str(t.get("game_mode") or br_engine.get_group_mode(gid) or "br_ranked")
+    if gm == "br_solo":
+        gm = "br_classic_squad"
+    if gm not in _ALLOWED_GAME_MODES:
+        gm = "br_ranked"
+    accs = list(t.get("accounts", []) or [])
     try:
-        br_engine.reset_team_search_state(gid)
-        br_engine.set_group_expected_bots(gid, len(t.get("accounts", [])))
+        br_engine.clear_group_states_for_base(gid)
+        br_engine.set_group_mode(gid, gm)
+        br_engine.set_group_expected_bots(gid, len(accs))
     except Exception:
         pass
     affected = 0
-    for a in t.get("accounts", []):
+    configured_sub = set()
+    for idx, a in enumerate(accs):
         u = str(a.get("uid") or "")
         aid = str(a.get("account_id") or "")
         pwd = str(a.get("password") or "")
+        launch_gid, sub_sz = _effective_launch_group_id(gid, gm, idx, len(accs))
+        if launch_gid not in configured_sub:
+            configured_sub.add(launch_gid)
+            try:
+                br_engine.reset_team_search_state(launch_gid)
+                br_engine.set_group_mode(launch_gid, gm)
+                br_engine.set_group_expected_bots(launch_gid, sub_sz)
+            except Exception:
+                pass
         resolved = bot_state._resolve_uid(u or aid)
         for k in {u, aid, resolved, bot_state.game_to_auth_id.get(resolved)}:
             if not k:
@@ -4368,12 +4393,15 @@ def _restart_team_accounts(t: dict) -> int:
                 bot_state.account_workers.pop(k, None)
         if u and pwd:
             task = asyncio.create_task(br_engine.account_loop_guest(
-                u, pwd, region_override=reg, clan_override=clan, group_id=gid
+                u, pwd, region_override=reg, clan_override=clan, group_id=launch_gid
             ))
             bot_state.account_workers[u] = task
             bot_state.update_status(resolved, "CONNECTING", 0)
             affected += 1
-    bot_state.log(f"[SQUAD] Restarted squad #{gid} ({affected} bots)", "info")
+    if gm == "lone_wolf" and len(accs) >= 2:
+        bot_state.log(f"[SQUAD] Restarted #{gid} as Lone Wolf Duo ({len(configured_sub)} pair(s), {affected} bots)", "info")
+    else:
+        bot_state.log(f"[SQUAD] Restarted squad #{gid} ({affected} bots)", "info")
     return affected
 
 
@@ -5013,10 +5041,11 @@ def create_web_app() -> aiohttp.web.Application:
     return app
 
 
-_ALLOWED_GAME_MODES = ("br_classic_squad", "br_ranked")
+_ALLOWED_GAME_MODES = ("br_classic_squad", "br_ranked", "lone_wolf")
 _LEVELUP_MODE_META = [
     {"key": "br_classic_squad", "label": "BR Classic Squad", "short": "Classic Squad", "desc": "4-bot unranked Battle Royale squad mode (match_mode=0)"},
     {"key": "br_ranked", "label": "BR Ranked Squad", "short": "BR Ranked", "desc": "4-bot ranked Battle Royale squad mode for guild glory"},
+    {"key": "lone_wolf", "label": "Lone Wolf Duo", "short": "Lone Wolf Duo", "desc": "2-bot paired Lone Wolf duo mode (mode=11, match_mode=43)"},
 ]
 
 
@@ -5059,6 +5088,7 @@ async def api_levelup_state(request):
     online_bots = 0
     leveling_bots = 0
     solo_bots = 0
+    lw_bots = 0
     classic_bots = 0
     ranked_bots = 0
     ready_count = 0
@@ -5107,6 +5137,9 @@ async def api_levelup_state(request):
             if gm == "br_solo":
                 solo_bots += 1
                 leveling_bots += 1
+            elif gm == "lone_wolf":
+                lw_bots += 1
+                leveling_bots += 1
             elif gm == "br_classic_squad":
                 classic_bots += 1
                 leveling_bots += 1
@@ -5148,6 +5181,7 @@ async def api_levelup_state(request):
             "online_bots": online_bots,
             "leveling_bots": leveling_bots,
             "solo_bots": solo_bots,
+            "lw_bots": lw_bots,
             "classic_bots": classic_bots,
             "ranked_bots": ranked_bots,
             "ready_count": ready_count,
@@ -5191,7 +5225,8 @@ async def api_levelup_mode(request):
         saved = _persist_team_levelup_meta(gid, game_mode=(mode or None), target_level=target_level)
         team_obj = saved or t
         if mode and (prev_mode != mode or scope != "all"):
-            br_engine.set_group_mode(gid, mode)
+            team_obj = dict(team_obj)
+            team_obj["game_mode"] = mode
             restarted += _restart_team_accounts(team_obj)
         updated += 1
     if updated == 0:
@@ -5269,15 +5304,31 @@ async def _auto_restart_all_bots_loop():
                     ]
                     if not active_accs:
                         continue
+                    gm = str(t.get("game_mode") or br_engine.get_group_mode(gid) or "br_ranked")
+                    if gm == "br_solo":
+                        gm = "br_classic_squad"
+                    if gm not in _ALLOWED_GAME_MODES:
+                        gm = "br_ranked"
                     try:
-                        br_engine.reset_team_search_state(gid)
+                        br_engine.clear_group_states_for_base(gid)
+                        br_engine.set_group_mode(gid, gm)
                         br_engine.set_group_expected_bots(gid, len(active_accs))
                     except Exception:
                         pass
-                    for a in active_accs:
+                    configured_sub = set()
+                    for idx, a in enumerate(active_accs):
                         u = str(a.get("uid") or "")
                         aid = str(a.get("account_id") or "")
                         pwd = str(a.get("password") or "")
+                        launch_gid, sub_sz = _effective_launch_group_id(gid, gm, idx, len(active_accs))
+                        if launch_gid not in configured_sub:
+                            configured_sub.add(launch_gid)
+                            try:
+                                br_engine.reset_team_search_state(launch_gid)
+                                br_engine.set_group_mode(launch_gid, gm)
+                                br_engine.set_group_expected_bots(launch_gid, sub_sz)
+                            except Exception:
+                                pass
                         resolved = bot_state._resolve_uid(u or aid)
                         for k in {u, aid, resolved, bot_state.game_to_auth_id.get(resolved)}:
                             if not k:
@@ -5294,7 +5345,7 @@ async def _auto_restart_all_bots_loop():
                                 bot_state.account_workers.pop(k, None)
                         if u and pwd:
                             task = asyncio.create_task(br_engine.account_loop_guest(
-                                u, pwd, region_override=reg, clan_override=clan, group_id=gid
+                                u, pwd, region_override=reg, clan_override=clan, group_id=launch_gid
                             ))
                             bot_state.account_workers[u] = task
                             bot_state.update_status(resolved, "CONNECTING", 0)
@@ -5337,11 +5388,20 @@ async def main():
             reg = team.get("region", "BD")
             clan = team.get("clan_id", "")
             saved_gm = str(team.get("game_mode") or "br_ranked")
+            if saved_gm == "br_solo":
+                saved_gm = "br_classic_squad"
             if saved_gm not in _ALLOWED_GAME_MODES:
                 saved_gm = "br_ranked"
+            team_accs = list(team.get("accounts", []) or [])
             br_engine.set_group_mode(gid, saved_gm)
-            br_engine.set_group_expected_bots(gid, len(team.get("accounts", [])))
-            for a in team.get("accounts", []):
+            br_engine.set_group_expected_bots(gid, len(team_accs))
+            configured_sub = set()
+            for idx, a in enumerate(team_accs):
+                launch_gid, sub_sz = _effective_launch_group_id(gid, saved_gm, idx, len(team_accs))
+                if launch_gid not in configured_sub:
+                    configured_sub.add(launch_gid)
+                    br_engine.set_group_mode(launch_gid, saved_gm)
+                    br_engine.set_group_expected_bots(launch_gid, sub_sz)
                 uid = str(a.get("uid"))
                 pwd = str(a.get("password"))
                 if uid and pwd and uid not in bot_state.account_workers:
@@ -5407,9 +5467,9 @@ async def main():
                     )
                     bot_state.update_status(str(cached_entry["account_id"]), "CONNECTING", 0)
 
-                    task = asyncio.create_task(br_engine.account_loop_guest(uid, pwd, region_override=reg, clan_override=clan, group_id=gid))
+                    task = asyncio.create_task(br_engine.account_loop_guest(uid, pwd, region_override=reg, clan_override=clan, group_id=launch_gid))
                     bot_state.account_workers[uid] = task
-                    print_success(f"Autoloaded squad bot UID: {uid} | Clan: {clan}")
+                    print_success(f"Autoloaded squad bot UID: {uid} | Clan: {clan} | Group: {launch_gid}")
 
     async def _maintenance_loop():
         while True:

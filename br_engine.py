@@ -725,9 +725,10 @@ async def _get_total_match_count():
         return sum(_match_counters.values())
 
 _MODE_CONFIGS = {
-    'br_ranked': {'label': 'BR Ranked Squad', 'squad': True, 'mode': 1, 'match_mode': 1},
-    'br_classic_squad': {'label': 'BR Classic Squad', 'squad': True, 'mode': 1, 'match_mode': 0},
-    'br_solo': {'label': 'BR Classic Squad', 'squad': True, 'mode': 1, 'match_mode': 0},
+    'br_ranked': {'label': 'BR Ranked Squad', 'squad': True, 'mode': 1, 'match_mode': 1, 'team_size': 3},
+    'br_classic_squad': {'label': 'BR Classic Squad', 'squad': True, 'mode': 1, 'match_mode': 0, 'team_size': 3},
+    'lone_wolf': {'label': 'Lone Wolf Duo', 'squad': True, 'mode': 11, 'match_mode': 43, 'team_size': 1},
+    'br_solo': {'label': 'BR Classic Squad', 'squad': True, 'mode': 1, 'match_mode': 0, 'team_size': 3},
 }
 
 def _new_team_state():
@@ -737,7 +738,7 @@ def set_group_mode(group_id: Optional[str], mode_key: str) -> str:
     mk = str(mode_key or 'br_ranked').strip().lower()
     if mk == 'br_solo':
         mk = 'br_classic_squad'
-    if mk not in ('br_ranked', 'br_classic_squad'):
+    if mk not in ('br_ranked', 'br_classic_squad', 'lone_wolf'):
         mk = 'br_ranked'
     ts = _get_team_state(group_id)
     ts['game_mode'] = mk
@@ -752,7 +753,28 @@ def get_group_mode(group_id: Optional[str]) -> str:
     mk = str(ts.get('game_mode') or 'br_ranked').strip().lower()
     if mk == 'br_solo':
         return 'br_classic_squad'
-    return mk if mk in ('br_ranked', 'br_classic_squad') else 'br_ranked'
+    return mk if mk in ('br_ranked', 'br_classic_squad', 'lone_wolf') else 'br_ranked'
+
+def clear_group_states_for_base(base_gid: Optional[str]):
+    bg = str(base_gid or 'default').strip() or 'default'
+    prefix = f'{bg}__lw'
+    for k in list(_team_states.keys()):
+        if k == bg or k.startswith(prefix):
+            if k == 'default':
+                ts = _team_states[k]
+                ts['peers'].clear()
+                ts['members'].clear()
+                ts['confirmed_members'].clear()
+                ts['ready_members'].clear()
+                ts['leader_uid'] = None
+                ts['fixed_leader'] = None
+                ts['team_code'] = None
+                ts['searching'] = False
+                ts['epoch'] = int(ts.get('epoch', 0) or 0) + 1
+            else:
+                old_ts = _team_states.pop(k, None)
+                if isinstance(old_ts, dict):
+                    old_ts['epoch'] = int(old_ts.get('epoch', 0) or 0) + 1
 
 def _resolve_req_bots(ts: Optional[dict] = None) -> int:
     eb = ts.get('expected_bots') if isinstance(ts, dict) else None
@@ -1457,10 +1479,10 @@ def _sq_prefix(base, region='BD'):
 OB56_MAP_RESOURCES = [{1: 3, 2: 395}, {1: 4, 2: 392}, {1: 5, 2: 192}, {1: 29, 2: 204}, {1: 22, 2: 120}, {1: 14, 2: 175}, {1: 21}]
 OB55_MAP_RESOURCES = OB56_MAP_RESOURCES
 
-def create_team(key, iv, region='BD', game_version='1.135.3', mode=1, match_mode=1):
+def create_team(key, iv, region='BD', game_version='1.135.3', mode=1, match_mode=1, team_size=3):
     region = str(region).upper() if region else 'BD'
     cmd = _sq_prefix('05', region)
-    fields = {1: 1, 2: {2: bytes.fromhex('01'), 3: int(mode), 4: 3, 5: 'en', 8: {1: 'IDC1', 2: 123, 3: region}, 9: 2, 10: bytes.fromhex('01090a0b1219202729'), 11: 1, 13: int(match_mode), 14: {1: '08FBA33B4BABE2790205390333330000009700050092005F72697EB2134DCBB2467625142201040e38e848dc0e748c3f6aa04d81000000ff1113090dcacfa16d', 2: 478, 3: '7e585d55', 4: 'y[Z]', 6: 12, 7: '15686677735a7506101c', 8: str(game_version or '1.135.3'), 9: 3, 10: 1, 11: '03626253513637754174'}, 19: 329, 21: bytes.fromhex('374f521955'), 24: OB56_MAP_RESOURCES, 27: 'a_6534489873065906362'}}
+    fields = {1: 1, 2: {2: bytes.fromhex('01'), 3: int(mode), 4: int(team_size), 5: 'en', 8: {1: 'IDC1', 2: 123, 3: region}, 9: 2, 10: bytes.fromhex('01090a0b1219202729'), 11: 1, 13: int(match_mode), 14: {1: '08FBA33B4BABE2790205390333330000009700050092005F72697EB2134DCBB2467625142201040e38e848dc0e748c3f6aa04d81000000ff1113090dcacfa16d', 2: 478, 3: '7e585d55', 4: 'y[Z]', 6: 12, 7: '15686677735a7506101c', 8: str(game_version or '1.135.3'), 9: 3, 10: 1, 11: '03626253513637754174'}, 19: 329, 21: bytes.fromhex('374f521955'), 24: OB56_MAP_RESOURCES, 27: 'a_6534489873065906362'}}
     return create_packet(create_proto(fields).hex(), cmd, key, iv)
 
 def team_fresh(account_id, key, iv, region='BD'):
@@ -1480,10 +1502,10 @@ def accept_team_invite(target_uid, group_id, key, iv, region='BD', game_version=
     fields = {1: 4, 2: {1: int(target_uid), 3: int(target_uid), 4: bytes.fromhex('0107090a0b120f192027'), 8: 1, 9: {1: '08FBA33B0522052002041B0222220007000C00010004000547E265AE1080779546762514110104076fa2e8770e748c3f6a68ed75000000ff08080500cacfa16d', 2: 235, 3: {14: 80, 11: 86}, 4: '{Y\\R', 6: 13, 7: {2: 4}, 8: str(game_version or '1.135.3'), 9: 2, 10: 1, 11: '0362625351'}, 10: str(group_id), 11: {'1': 'IDC1', '2': 107, '3': reg}, 13: 'en', 16: '374f5219', 20: OB56_MAP_RESOURCES, 23: 'a_6534489873065906362', 24: 'https://dl-sg-production.freefiremobile.com/', 27: {1: 2, 2: 4}}}
     return create_packet(create_proto(fields).hex(), _sq_prefix('05', region), key, iv)
 
-def start_match_team(account_id, key, iv, region='BD', mode=1, match_mode=1):
+def start_match_team(account_id, key, iv, region='BD', mode=1, match_mode=1, team_size=3):
     cmd = _sq_prefix('05', region)
     reg = str(region).upper() if region else 'BD'
-    fields = {1: 9, 2: {1: int(account_id), 3: int(mode), 4: 3, 7: {1: 'IDC1', 2: 410, 3: reg}, 8: int(match_mode), 13: int(match_mode), 14: int(match_mode)}}
+    fields = {1: 9, 2: {1: int(account_id), 3: int(mode), 4: int(team_size), 7: {1: 'IDC1', 2: 410, 3: reg}, 8: int(match_mode), 13: int(match_mode), 14: int(match_mode)}}
     return create_packet(create_proto(fields).hex(), cmd, key, iv)
 
 def ready_for_game(uid, key, iv, region='BD'):
@@ -1505,9 +1527,9 @@ _BRR_14_3 = '7e585b531407064e5c060f5c545605510454060e0f565a0855000f5700035a53050
 _BRR_14_7 = '1c07444b420505050507161c627f716373697b5f547150535453'
 _BRR_14_11 = 'bbSQ68RnTqvPAtV2KyoVlUpGpMXJXdsTiFVIfJ+7BSOgmZQUjUvIfl0abSNF8A1HaobXTtLCKIlke271rUesYIqWs6tBxcqptWSENyp+OpIiHEebgPPkp8mJfTKx7/xyTOd5+r5nUtDiWOsvk4x70kFRzYYsXslFyxgcs7i+Gd8pistEh4oIKBhK/pqObAPonP2MRfykXVlwr2aqYNWaiKvwg160yg5QMrxBhKPEktDUEREOLOOqTn7BgyPCchOSmO3O8665pTjHzZx4wKV+Hz7KcuPNqZMWBrsFwcw8/eACZfvSWDZKhXivvchspGQatFjdQV83z+czsP+ALOPx2Rvf1Yw1LAp5PgOw2clCOQ9hOxyyv8mq4RDK1cJDGOT/L8xrv08eZpExjA7g5P6uf0B8To3U8sKTKHevbdoRAC/lUfWL9PaS6jLp9cN9VLgpe1/xpLkc8dw9X4PpGswKOeeuR2Vm8oX15lhOWj3oLMfzgXssimHxrAQrRG/nHre5Nn4cXhnA/MAG3SrDErspw+lquHeq4ZGjUpxo+fjKk2SymcYgAO2RW0IsyV9b9vJ5j771OZd2PJs05ThGtVgFA/hWg/tAmYv5S0y4y52b1AOiaqtkmp6HNjguqYIaE90v5uOmlBOBeMwMD/Lb3mRs9vQRTZNxN3nsQ/2FZwMbt52n3pUNmSvfLyacmJ1nZy2LDTIXAbRXgk561x4='
 
-def jxe_br_create_team(key, iv, game_version='1.135.3', region='BD', mode=1, match_mode=1):
+def jxe_br_create_team(key, iv, game_version='1.135.3', region='BD', mode=1, match_mode=1, team_size=3):
     reg = str(region or 'BD').upper()
-    fields = {1: 1, 2: {2: bytes.fromhex('01'), 3: int(mode), 4: 3, 5: 'en', 8: [{1: 'IDC2', 3: reg}, {1: 'IDC3', 3: reg}, {1: 'IDC1', 3: reg}], 9: 2, 10: bytes.fromhex('01090a0b12192027'), 11: 1, 13: int(match_mode), 14: {1: _BRR_14_1, 2: 181, 3: bytes.fromhex(_BRR_14_3), 4: 'vYY]', 6: 12, 7: bytes.fromhex(_BRR_14_7), 8: str(game_version or '1.135.3'), 9: 6, 10: 1, 11: b'\x03' + _BRR_14_11.encode()}, 19: 329, 21: bytes.fromhex('374f521955'), 24: OB56_MAP_RESOURCES}}
+    fields = {1: 1, 2: {2: bytes.fromhex('01'), 3: int(mode), 4: int(team_size), 5: 'en', 8: [{1: 'IDC2', 3: reg}, {1: 'IDC3', 3: reg}, {1: 'IDC1', 3: reg}], 9: 2, 10: bytes.fromhex('01090a0b12192027'), 11: 1, 13: int(match_mode), 14: {1: _BRR_14_1, 2: 181, 3: bytes.fromhex(_BRR_14_3), 4: 'vYY]', 6: 12, 7: bytes.fromhex(_BRR_14_7), 8: str(game_version or '1.135.3'), 9: 6, 10: 1, 11: b'\x03' + _BRR_14_11.encode()}, 19: 329, 21: bytes.fromhex('374f521955'), 24: OB56_MAP_RESOURCES}}
     return jxe_br_create_packet(jxe_br_create_proto(fields).hex(), _sq_prefix('05', reg), key, iv)
 
 def jxe_br_create_proto(fields):
@@ -4630,9 +4652,9 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     _mcfg_ct = _MODE_CONFIGS.get(_gmode_ct, _MODE_CONFIGS['br_ranked'])
                     _ct_prof = int(ts.get('create_team_profile', 0) or 0)
                     if _ct_prof == 0:
-                        pkt = jxe_br_create_team(current_key, current_iv, game_version=client_version, region=account_region, mode=_mcfg_ct['mode'], match_mode=_mcfg_ct['match_mode'])
+                        pkt = jxe_br_create_team(current_key, current_iv, game_version=client_version, region=account_region, mode=_mcfg_ct['mode'], match_mode=_mcfg_ct['match_mode'], team_size=_mcfg_ct.get('team_size', 3))
                     else:
-                        pkt = create_team(current_key, current_iv, region=account_region, game_version=client_version, mode=_mcfg_ct['mode'], match_mode=_mcfg_ct['match_mode'])
+                        pkt = create_team(current_key, current_iv, region=account_region, game_version=client_version, mode=_mcfg_ct['mode'], match_mode=_mcfg_ct['match_mode'], team_size=_mcfg_ct.get('team_size', 3))
                     if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
                         _writer_ref['w'].write(pkt)
                         await _writer_ref['w'].drain()
@@ -4832,7 +4854,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     if ts.get('use_minimal_start_match'):
                         _writer_ref['w'].write(jxe_br_start_match(int(oid_val), current_key, current_iv, region=account_region))
                     else:
-                        _writer_ref['w'].write(start_match_team(int(oid_val), current_key, current_iv, region=account_region, mode=_mcfg_sr['mode'], match_mode=_mcfg_sr['match_mode']))
+                        _writer_ref['w'].write(start_match_team(int(oid_val), current_key, current_iv, region=account_region, mode=_mcfg_sr['mode'], match_mode=_mcfg_sr['match_mode'], team_size=_mcfg_sr.get('team_size', 3)))
                     await _writer_ref['w'].drain()
 
             while _team_active['flag'] and ts.get('epoch') == my_epoch:
@@ -4892,7 +4914,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         if ts.get('use_minimal_start_match'):
                             sm = jxe_br_start_match(int(oid), current_key, current_iv, region=account_region)
                         else:
-                            sm = start_match_team(int(oid), current_key, current_iv, region=account_region, mode=_mcfg_sm['mode'], match_mode=_mcfg_sm['match_mode'])
+                            sm = start_match_team(int(oid), current_key, current_iv, region=account_region, mode=_mcfg_sm['mode'], match_mode=_mcfg_sm['match_mode'], team_size=_mcfg_sm.get('team_size', 3))
                         if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
                             _writer_ref['w'].write(sm)
                             await _writer_ref['w'].drain()
@@ -4905,7 +4927,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 if ts.get('search_started_at') is None:
                                     ts['search_started_at'] = now_s
                             if not search_logged:
-                                print_info(f"[SEARCH] [{_grp_lbl}] Searching {_mcfg_sm['label']} ({current_search_region}, {req_sz}/{req_sz} squad, {int(MATCH_SEARCH_TIMEOUT)}s timeout)...")
+                                _unit_lbl = 'duo' if _gmode_sm == 'lone_wolf' else 'squad'
+                                print_info(f"[SEARCH] [{_grp_lbl}] Searching {_mcfg_sm['label']} ({current_search_region}, {req_sz}/{req_sz} {_unit_lbl}, {int(MATCH_SEARCH_TIMEOUT)}s timeout)...")
                                 search_logged = True
                             try:
                                 for _puid in list(ts['peers'].keys()):
@@ -5118,7 +5141,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                     _pkt_q = (
                                         jxe_br_start_match(int(oid), current_key, current_iv, region=account_region)
                                         if _use_min_q
-                                        else start_match_team(int(oid), current_key, current_iv, region=account_region, mode=_mcfg_q['mode'], match_mode=_mcfg_q['match_mode'])
+                                        else start_match_team(int(oid), current_key, current_iv, region=account_region, mode=_mcfg_q['mode'], match_mode=_mcfg_q['match_mode'], team_size=_mcfg_q.get('team_size', 3))
                                     )
                                     _writer_ref['w'].write(_pkt_q)
                                     await _writer_ref['w'].drain()
