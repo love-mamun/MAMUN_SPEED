@@ -2756,6 +2756,8 @@ class MoveState:
         self.last_parse_at = 0.0
         self.sync_time_cmd = MSG_SYNC_SERVER_TIME
         self.sync_move_cmd = MSG_PLAYER_STATE_SYNC
+        self.sample_20038 = None
+        self.sample_20038_cnt = 0
 
     def diagnostics(self):
         top = ', '.join((f'{c}x{n}' for c, n in self.cmd_counts.most_common(10))) or 'none'
@@ -2769,6 +2771,18 @@ class MoveState:
                 self.pending_ack = oid
         if frame['cmd'] in (MSG_PLAYER_STATE_SYNC, 2001, 20001) and not (frame.get('flags', 0) & 17):
             self._on_own_state(frame['content'] or b'')
+        elif frame['cmd'] in (20038, 2038, 20011, 20012, 20000, 130):
+            _c_obs = frame.get('content') or b''
+            _cmd_obs = frame['cmd']
+            if _cmd_obs == 20038 and self.sample_20038_cnt < 2 and len(_c_obs) > 0:
+                self.sample_20038_cnt += 1
+                self.sample_20038 = f'f={frame.get("flags", 0)} len={len(_c_obs)} hex={_c_obs[:64].hex()}'
+                if _MOVE_SAMPLE_LOGGED.get(_cmd_obs, 0) < 2:
+                    _MOVE_SAMPLE_LOGGED[_cmd_obs] = _MOVE_SAMPLE_LOGGED.get(_cmd_obs, 0) + 1
+                    print_info(f'[SYNC-SAMPLE] cmd={_cmd_obs} {self.sample_20038}')
+            elif _cmd_obs != 20038 and len(_c_obs) > 0 and _MOVE_SAMPLE_LOGGED.get(_cmd_obs, 0) < 1:
+                _MOVE_SAMPLE_LOGGED[_cmd_obs] = 1
+                print_info(f'[SYNC-SAMPLE] cmd={_cmd_obs} f={frame.get("flags", 0)} len={len(_c_obs)} hex={_c_obs[:64].hex()}')
         elif frame['cmd'] == 3:
             c = frame['content'] or b''
             if len(c) >= 4:
@@ -2802,6 +2816,7 @@ class MoveState:
         self.server_physx_state = v[14]
         self.server_update_seq += 1
 
+_MOVE_SAMPLE_LOGGED: Dict[int, int] = {}
 _LIVE_UDP_GAMES = 0
 _GLOBAL_SHARD_LIVE = 0
 _UDP_NEEDED_CMDS = frozenset((1, 2, 3, 100, 101, 130, 1900, 1901, MSG_SYNC_SERVER_TIME, MSG_PLAYER_STATE_SYNC, 20011, 20012, 20038, 2000, 2001, 2012, 2038))
@@ -4105,7 +4120,15 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, curre
         if _err_code not in (None, 0) and _err_code not in (1, 2, 7, 9) and (uid_str == ldr_uid or DEBUG_TEAM_PACKETS):
             print_warning(f'[TEAM-ERR {uid_str}] 05 err_code={_err_code} sub={_sub_cmd} has_f5={bool(_hdr_rf.get(5))} len={pl} hex={hex_data[:48]}')
         if _err_code in (1, 2, 7, 9) and (not _hdr_rf.get(5)):
-            if uid_str == ldr_uid or DEBUG_TEAM_PACKETS:
+            _now_e9 = time.time()
+            _should_log_err = uid_str == ldr_uid or DEBUG_TEAM_PACKETS
+            if _err_code == 9:
+                if _now_e9 - float(ts.get('last_err9_log_at', 0.0) or 0.0) < 30.0 and not DEBUG_TEAM_PACKETS:
+                    _should_log_err = False
+                else:
+                    ts['last_err9_log_at'] = _now_e9
+                ts['server_in_match_last_rx'] = _now_e9
+            if _should_log_err:
                 print_warning(f'[TEAM-ERR {uid_str}] 05 err_code={_err_code} sub={_sub_cmd} creating={is_creating} searching={bool(ts.get("searching"))} hex={hex_data[:32]}')
             if _err_code == 9 and uid_str == ldr_uid:
                 if MAX_CONCURRENT_MATCHES > 0:
@@ -4899,8 +4922,9 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             ts['search_started_at'] = None
                         print_info(f'[SQUAD] Server reports active match (051809) -> holding cleanly ({_am_hold} live) until match finishes')
                         _saw_live = _am_hold > 0
+                        _orphan_probe_at = time.time()
                         while _team_active['flag'] and ts.get('epoch') == my_epoch and not bot_state.is_paused(uid_str):
-                            await asyncio.sleep(1.0 if _saw_live else 2.0)
+                            await asyncio.sleep(1.0 if _saw_live else 3.0)
                             async with ts['lock']:
                                 _pids_h = list(ts['peers'].keys()) or [uid_str]
                             _any_live = False
@@ -4911,16 +4935,47 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             if _any_live:
                                 _saw_live = True
                                 continue
-                            break
+                            if _saw_live:
+                                break
+                            # Orphan match (0 local UDP handles after restart): wait calmly & re-probe every 15s
+                            if ts.get('queue_acked') or ts.get('pk_code'):
+                                break
+                            if time.time() - _orphan_probe_at >= 15.0:
+                                _orphan_probe_at = time.time()
+                                _last_e9 = float(ts.get('server_in_match_last_rx', 0.0) or 0.0)
+                                oid_h = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
+                                try:
+                                    await _sync_reready_and_start(oid_h)
+                                except Exception:
+                                    pass
+                                await asyncio.sleep(1.5)
+                                if ts.get('queue_acked') or ts.get('pk_code'):
+                                    break
+                                if float(ts.get('server_in_match_last_rx', 0.0) or 0.0) == _last_e9:
+                                    break
                         async with ts['lock']:
+                            _already_q_h = bool(ts.get('queue_acked'))
+                            _already_pk_h = bool(ts.get('pk_code'))
                             ts['server_in_match_hold'] = False
-                            ts['queue_acked'] = False
                             ts['queue_cooldown_at'] = 0.0
                             ts['last_cooldown_rx_at'] = 0.0
                             ts['queue_cooldown_seen'] = False
                             ts['resent_sm_epoch'] = -1
+                            if not _already_q_h:
+                                ts['queue_acked'] = False
                         if not _team_active['flag'] or ts.get('epoch') != my_epoch or bot_state.is_paused(uid_str):
                             break
+                        if _already_pk_h:
+                            continue
+                        if _already_q_h:
+                            last_start_sent_at = time.time()
+                            now_s2 = asyncio.get_running_loop().time()
+                            _search_started_at['t'] = now_s2
+                            async with ts['lock']:
+                                ts['searching'] = True
+                                ts['search_started_at'] = now_s2
+                            print_info(f'[SEARCH] [{_grp_lbl}] Active match ended -> searching next BR Ranked match ({current_search_region}, 4/4 squad)...')
+                            continue
                         oid = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
                         try:
                             await _sync_reready_and_start(oid)
