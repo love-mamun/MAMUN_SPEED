@@ -1789,14 +1789,8 @@ app.post("/api/settings/reset", requireAdmin, (_req, res) => {
 });
 
 // Level Up (Battle Royale mode switching & level tracking)
-const ALLOWED_GAME_MODES = ["br_solo", "br_classic_squad", "br_ranked"];
+const ALLOWED_GAME_MODES = ["br_classic_squad", "br_ranked"];
 const LEVELUP_MODE_META = [
-  {
-    key: "br_solo",
-    label: "Battle Royale Solo",
-    short: "BR Solo",
-    desc: "Each bot plays solo Classic Battle Royale independently (recommended for Lv.2 bots blocked by 051839)",
-  },
   {
     key: "br_classic_squad",
     label: "BR Classic Squad",
@@ -1828,7 +1822,8 @@ app.get("/api/levelup/state", requireAdmin, (_req, res) => {
     const cid = String(t.clan_id || "");
     const reg = normalizeRegion(t.region);
     const gmRaw = String(t.game_mode || "br_ranked");
-    const gm = ALLOWED_GAME_MODES.includes(gmRaw) ? gmRaw : "br_ranked";
+    const gmNorm = gmRaw === "br_solo" ? "br_classic_squad" : gmRaw;
+    const gm = ALLOWED_GAME_MODES.includes(gmNorm) ? gmNorm : "br_ranked";
     const targetLv = Math.max(2, Math.min(100, Number.parseInt(String(t.target_level ?? 8), 10) || 8));
     const cSummary = buildClanSummary(cid, reg);
     const ch = clanHistory.get(cid);

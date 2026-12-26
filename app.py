@@ -4062,7 +4062,9 @@ async def api_teams(request):
 
         squad_gid = str(t.get("group_id") or cid or "default")
         squad_mode = str(t.get("game_mode") or br_engine.get_group_mode(squad_gid) or "br_ranked")
-        if squad_mode not in ("br_ranked", "br_classic_squad", "br_solo"):
+        if squad_mode == "br_solo":
+            squad_mode = "br_classic_squad"
+        if squad_mode not in ("br_ranked", "br_classic_squad"):
             squad_mode = "br_ranked"
         try:
             squad_target_lv = max(2, min(100, int(t.get("target_level") or 8)))
@@ -5011,9 +5013,8 @@ def create_web_app() -> aiohttp.web.Application:
     return app
 
 
-_ALLOWED_GAME_MODES = ("br_solo", "br_classic_squad", "br_ranked")
+_ALLOWED_GAME_MODES = ("br_classic_squad", "br_ranked")
 _LEVELUP_MODE_META = [
-    {"key": "br_solo", "label": "Battle Royale Solo", "short": "BR Solo", "desc": "Each bot plays solo Classic Battle Royale independently (recommended for Lv.2 bots blocked by 051839)"},
     {"key": "br_classic_squad", "label": "BR Classic Squad", "short": "Classic Squad", "desc": "4-bot unranked Battle Royale squad mode (match_mode=0)"},
     {"key": "br_ranked", "label": "BR Ranked Squad", "short": "BR Ranked", "desc": "4-bot ranked Battle Royale squad mode for guild glory"},
 ]
@@ -5068,6 +5069,8 @@ async def api_levelup_state(request):
         cid = str(t.get("clan_id") or "")
         reg = str(t.get("region") or "BD").upper()
         gm = str(t.get("game_mode") or br_engine.get_group_mode(gid) or "br_ranked")
+        if gm == "br_solo":
+            gm = "br_classic_squad"
         if gm not in _ALLOWED_GAME_MODES:
             gm = "br_ranked"
         try:
@@ -5183,6 +5186,8 @@ async def api_levelup_mode(request):
         if scope != "all" and gid != group_id:
             continue
         prev_mode = str(t.get("game_mode") or br_engine.get_group_mode(gid) or "br_ranked")
+        if prev_mode == "br_solo":
+            prev_mode = "br_classic_squad"
         saved = _persist_team_levelup_meta(gid, game_mode=(mode or None), target_level=target_level)
         team_obj = saved or t
         if mode and (prev_mode != mode or scope != "all"):

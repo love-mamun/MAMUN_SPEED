@@ -182,7 +182,7 @@ TEAMS_DIR = os.path.join(CURRENT_DIR, 'teams')
 TOKEN_CACHE_TTL = 21600
 START_MATCH_INTERVAL = 0.015
 NEW_MATCH_DELAY = 6.0
-MAX_CONCURRENT_MATCHES = 0
+MAX_CONCURRENT_MATCHES = 1
 ENABLE_UDP_SHARDING = False if (_IS_TERMUX or _IS_LOW_MEM) else True
 UDP_SHARD_WORKERS = 2 if _IS_CLOUD else min(6, max(2, os.cpu_count() or 4))
 MAX_MATCH_DURATION = 2400
@@ -727,7 +727,7 @@ async def _get_total_match_count():
 _MODE_CONFIGS = {
     'br_ranked': {'label': 'BR Ranked Squad', 'squad': True, 'mode': 1, 'match_mode': 1},
     'br_classic_squad': {'label': 'BR Classic Squad', 'squad': True, 'mode': 1, 'match_mode': 0},
-    'br_solo': {'label': 'Battle Royale Solo', 'squad': False, 'mode': 1, 'match_mode': 0},
+    'br_solo': {'label': 'BR Classic Squad', 'squad': True, 'mode': 1, 'match_mode': 0},
 }
 
 def _new_team_state():
@@ -735,7 +735,9 @@ def _new_team_state():
 
 def set_group_mode(group_id: Optional[str], mode_key: str) -> str:
     mk = str(mode_key or 'br_ranked').strip().lower()
-    if mk not in _MODE_CONFIGS:
+    if mk == 'br_solo':
+        mk = 'br_classic_squad'
+    if mk not in ('br_ranked', 'br_classic_squad'):
         mk = 'br_ranked'
     ts = _get_team_state(group_id)
     ts['game_mode'] = mk
@@ -748,7 +750,9 @@ def set_group_mode(group_id: Optional[str], mode_key: str) -> str:
 def get_group_mode(group_id: Optional[str]) -> str:
     ts = _get_team_state(group_id)
     mk = str(ts.get('game_mode') or 'br_ranked').strip().lower()
-    return mk if mk in _MODE_CONFIGS else 'br_ranked'
+    if mk == 'br_solo':
+        return 'br_classic_squad'
+    return mk if mk in ('br_ranked', 'br_classic_squad') else 'br_ranked'
 
 def _resolve_req_bots(ts: Optional[dict] = None) -> int:
     eb = ts.get('expected_bots') if isinstance(ts, dict) else None
@@ -4091,7 +4095,7 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, curre
                 elif _step57 == 1:
                     ts['err57_step'] = 2
                     ts['err57_retry_at'] = 0.0
-                    print_error(f'[MATCH-ERR 57] {uid_str} ({_gm57}/{_prof57}): server rejected 0519 squad queue (051839) — check [TEAM-STATE] above or test BR Solo (0319)')
+                    print_error(f'[MATCH-ERR 57] {uid_str} ({_gm57}/{_prof57}): server rejected 0519 squad queue (051839) — check [TEAM-STATE] above')
             return False
         if _err_code not in (None, 0) and _err_code not in (1, 2, 7, 9) and (uid_str == ldr_uid or DEBUG_TEAM_PACKETS):
             print_warning(f'[TEAM-ERR {uid_str}] 05 err_code={_err_code} sub={_sub_cmd} has_f5={bool(_hdr_rf.get(5))} len={pl} hex={hex_data[:48]}')
@@ -4517,21 +4521,20 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 break
                             _am = await _get_match_count(uid_str)
                             if _am < MAX_CONCURRENT_MATCHES:
-                                sync_wait_end = time.time() + 4.0
-                                while _team_active['flag'] and ts.get('epoch') == my_epoch and (time.time() < sync_wait_end):
-                                    async with ts['lock']:
-                                        peer_ids = [p for p in ts['peers'].keys() if p != uid_str]
-                                    if not peer_ids:
+                                async with ts['lock']:
+                                    peer_ids = [p for p in ts['peers'].keys() if p != uid_str and (not bot_state.is_paused(p))]
+                                all_peers_ready = True
+                                for _p in peer_ids:
+                                    if await _get_match_count(_p) >= MAX_CONCURRENT_MATCHES:
+                                        all_peers_ready = False
                                         break
-                                    all_peers_ready = True
-                                    for _p in peer_ids:
-                                        if await _get_match_count(_p) >= MAX_CONCURRENT_MATCHES:
-                                            all_peers_ready = False
-                                            break
-                                    if all_peers_ready:
-                                        break
-                                    await asyncio.sleep(0.4)
-                                break
+                                if all_peers_ready:
+                                    break
+                                if not hold_logged:
+                                    print_info(f'[SQUAD] {uid_str} waiting for teammates to finish active match before next match')
+                                    hold_logged = True
+                                await asyncio.sleep(1.5)
+                                continue
                             if not hold_logged:
                                 print_info(f'[SQUAD] {uid_str} holding at {_am}/{MAX_CONCURRENT_MATCHES} live matches')
                                 hold_logged = True

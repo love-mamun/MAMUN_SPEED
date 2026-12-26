@@ -1470,7 +1470,7 @@ html[data-theme="light"][data-accent="emerald"]{
 .lu-banner-sub{font-size:12px;color:var(--text-2);line-height:1.45;margin-top:3px}
 .lu-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
 @media(max-width:640px){.lu-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.lu-global-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px}
+.lu-global-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px}
 @media(max-width:560px){.lu-global-grid{grid-template-columns:1fr}}
 .lu-mode-btn{
   display:flex;align-items:center;justify-content:center;gap:7px;
@@ -1953,7 +1953,6 @@ html[data-theme="light"][data-accent="emerald"]{
                 <button type="button" class="lu-refresh-btn" onclick="loadLevelUp(true)"><i class="fa-solid fa-rotate"></i>Refresh</button>
             </div>
             <div class="lu-global-grid" id="lu-global-actions">
-                <button type="button" class="lu-mode-btn" data-lu-scope="all" data-lu-mode="br_solo"><i class="fa-solid fa-person-running"></i>All → BR Solo</button>
                 <button type="button" class="lu-mode-btn" data-lu-scope="all" data-lu-mode="br_classic_squad"><i class="fa-solid fa-people-group"></i>All → Classic Squad</button>
                 <button type="button" class="lu-mode-btn" data-lu-scope="all" data-lu-mode="br_ranked"><i class="fa-solid fa-trophy"></i>All → BR Ranked</button>
             </div>
@@ -2420,7 +2419,6 @@ function renderLevelUpView(data){
                     '</div>' +
                 '</div>' +
                 '<div class="lu-global-grid" style="margin-top:0">' +
-                    '<button type="button" class="' + btnCls("br_solo") + '" data-lu-scope="group" data-lu-group="' + esc(gid) + '" data-lu-mode="br_solo"><i class="fa-solid fa-person-running"></i>BR Solo</button>' +
                     '<button type="button" class="' + btnCls("br_classic_squad") + '" data-lu-scope="group" data-lu-group="' + esc(gid) + '" data-lu-mode="br_classic_squad"><i class="fa-solid fa-people-group"></i>Classic Squad</button>' +
                     '<button type="button" class="' + btnCls("br_ranked") + '" data-lu-scope="group" data-lu-group="' + esc(gid) + '" data-lu-mode="br_ranked"><i class="fa-solid fa-trophy"></i>BR Ranked</button>' +
                 '</div>' +
