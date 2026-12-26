@@ -5111,14 +5111,18 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             try:
                                 _gmode_q = get_group_mode(group_id)
                                 _mcfg_q = _MODE_CONFIGS.get(_gmode_q, _MODE_CONFIGS['br_ranked'])
+                                _use_min_q = not bool(ts.get('use_minimal_start_match'))
+                                async with ts['lock']:
+                                    ts['use_minimal_start_match'] = _use_min_q
                                 if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
                                     _pkt_q = (
                                         jxe_br_start_match(int(oid), current_key, current_iv, region=account_region)
-                                        if ts.get('use_minimal_start_match')
+                                        if _use_min_q
                                         else start_match_team(int(oid), current_key, current_iv, region=account_region, mode=_mcfg_q['mode'], match_mode=_mcfg_q['match_mode'])
                                     )
                                     _writer_ref['w'].write(_pkt_q)
                                     await _writer_ref['w'].drain()
+                                    print_info(f'[SEARCH] [{_grp_lbl}] No queue ack after 30s -> retrying with {"jxe_br_start_match" if _use_min_q else "start_match_team"}')
                             except Exception:
                                 pass
                             last_start_sent_at = time.time()
