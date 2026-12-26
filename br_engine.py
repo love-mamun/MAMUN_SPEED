@@ -724,8 +724,30 @@ async def _get_total_match_count():
     async with _match_counter_lock:
         return sum(_match_counters.values())
 
+_MODE_CONFIGS = {
+    'br_ranked': {'label': 'BR Ranked Squad', 'squad': True, 'mode': 1, 'match_mode': 1},
+    'br_classic_squad': {'label': 'BR Classic Squad', 'squad': True, 'mode': 1, 'match_mode': 0},
+    'br_solo': {'label': 'Battle Royale Solo', 'squad': False, 'mode': 1, 'match_mode': 0},
+}
+
 def _new_team_state():
-    return {'peers': {}, 'known_uids': set(), 'expected_bots': None, 'fixed_leader': None, 'leader_uid': None, 'team_code': None, 'team_creating': False, 'invites_sent': False, 'pk_code': None, 'searching': False, 'search_started_at': None, 'queue_acked': False, 'queue_cooldown_at': 0.0, 'last_cooldown_rx_at': 0.0, 'queue_cooldown_seen': False, 'queue_ack_event': None, 'server_in_match_hold': False, 'match_done_event': asyncio.Event(), 'resent_sm_epoch': -1, 'ready_seq': 0, 'ready_seq_event': None, 'epoch': 0, 'consecutive_search_timeouts': 0, 'search_refresh_cycles': 0, 'search_stopped': False, 'last_timeout_epoch': -1, 'members': set(), 'confirmed_members': set(), 'ready_members': set(), 'last_accept': {}, 'ready_event': None, 'confirmed_event': None, 'all_ready_event': None, 'team_code_event': None, 'create_failed_event': None, 'peers_event': asyncio.Event(), 'members_lock': asyncio.Lock(), 'lock': asyncio.Lock()}
+    return {'peers': {}, 'known_uids': set(), 'expected_bots': None, 'game_mode': 'br_ranked', 'fixed_leader': None, 'leader_uid': None, 'team_code': None, 'team_creating': False, 'invites_sent': False, 'pk_code': None, 'searching': False, 'search_started_at': None, 'queue_acked': False, 'queue_cooldown_at': 0.0, 'last_cooldown_rx_at': 0.0, 'queue_cooldown_seen': False, 'queue_ack_event': None, 'server_in_match_hold': False, 'match_done_event': asyncio.Event(), 'resent_sm_epoch': -1, 'ready_seq': 0, 'ready_seq_event': None, 'epoch': 0, 'consecutive_search_timeouts': 0, 'search_refresh_cycles': 0, 'search_stopped': False, 'last_timeout_epoch': -1, 'members': set(), 'confirmed_members': set(), 'ready_members': set(), 'last_accept': {}, 'ready_event': None, 'confirmed_event': None, 'all_ready_event': None, 'team_code_event': None, 'create_failed_event': None, 'peers_event': asyncio.Event(), 'members_lock': asyncio.Lock(), 'lock': asyncio.Lock()}
+
+def set_group_mode(group_id: Optional[str], mode_key: str) -> str:
+    mk = str(mode_key or 'br_ranked').strip().lower()
+    if mk not in _MODE_CONFIGS:
+        mk = 'br_ranked'
+    ts = _get_team_state(group_id)
+    ts['game_mode'] = mk
+    ts['err57_step'] = 0
+    ts['err57_retry_at'] = 0.0
+    ts['use_minimal_start_match'] = False
+    return mk
+
+def get_group_mode(group_id: Optional[str]) -> str:
+    ts = _get_team_state(group_id)
+    mk = str(ts.get('game_mode') or 'br_ranked').strip().lower()
+    return mk if mk in _MODE_CONFIGS else 'br_ranked'
 
 def _resolve_req_bots(ts: Optional[dict] = None) -> int:
     eb = ts.get('expected_bots') if isinstance(ts, dict) else None
@@ -4019,6 +4041,18 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, curre
             is_creating = bool(ts.get('team_creating'))
             ldr_uid = ts.get('leader_uid')
             inv_sent = bool(ts.get('invites_sent', False))
+        if _err_code == 6 and uid_str == ldr_uid and is_creating and (not _hdr_rf.get(5)):
+            print_warning(f'[TEAM-ERR {uid_str}] 05 err_code=6 during create_team -> leaving stale team & retrying')
+            try:
+                if writer and (not writer.is_closing()):
+                    writer.write(leave_team(int(_own_id), current_key, current_iv, region=_own_reg))
+                    await writer.drain()
+            except Exception:
+                pass
+            _cfev6 = ts.get('create_failed_event')
+            if _cfev6 is not None:
+                _cfev6.set()
+            return False
         if _err_code == 57 and uid_str == ldr_uid and (not _hdr_rf.get(5)):
             async with ts['lock']:
                 _step57 = int(ts.get('err57_step', 0) or 0)
@@ -4030,7 +4064,7 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, curre
                     print_warning(f'[MATCH-ERR 57] {uid_str}: full start_match rejected (051839) -> retrying with minimal jxe_br_start_match')
                 elif _step57 == 1:
                     ts['err57_step'] = 2
-                    print_error(f'[MATCH-ERR 57] {uid_str}: minimal jxe_br_start_match ALSO rejected (051839) — server is blocking queue for this squad/level/mode/IP')
+                    print_error(f'[MATCH-ERR 57] {uid_str}: queue rejected (051839) — switch to Battle Royale Solo / Classic in Level Up page to raise account level')
             return False
         if _err_code not in (None, 0) and _err_code not in (1, 2, 7, 9) and (uid_str == ldr_uid or DEBUG_TEAM_PACKETS):
             print_warning(f'[TEAM-ERR {uid_str}] 05 err_code={_err_code} sub={_sub_cmd} has_f5={bool(_hdr_rf.get(5))} len={pl} hex={hex_data[:48]}')
@@ -4534,7 +4568,9 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     ts['last_accept'] = {}
                 await _team_member_reset(keep_leader=False, ts=ts)
                 try:
-                    pkt = create_team(current_key, current_iv, region=account_region, game_version=client_version)
+                    _gmode_ct = get_group_mode(group_id)
+                    _mcfg_ct = _MODE_CONFIGS.get(_gmode_ct, _MODE_CONFIGS['br_ranked'])
+                    pkt = create_team(current_key, current_iv, region=account_region, game_version=client_version, mode=_mcfg_ct['mode'], match_mode=_mcfg_ct['match_mode'])
                     if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
                         _writer_ref['w'].write(pkt)
                         await _writer_ref['w'].drain()
@@ -4723,10 +4759,12 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         pass
                 await asyncio.sleep(0.03)
                 if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
-                    if ts.get('use_minimal_start_match'):
+                    _gmode_sr = get_group_mode(group_id)
+                    _mcfg_sr = _MODE_CONFIGS.get(_gmode_sr, _MODE_CONFIGS['br_ranked'])
+                    if ts.get('use_minimal_start_match') and _mcfg_sr['match_mode'] == 1:
                         _writer_ref['w'].write(jxe_br_start_match(int(oid_val), current_key, current_iv, region=account_region))
                     else:
-                        _writer_ref['w'].write(start_match_team(int(oid_val), current_key, current_iv, region=account_region))
+                        _writer_ref['w'].write(start_match_team(int(oid_val), current_key, current_iv, region=account_region, mode=_mcfg_sr['mode'], match_mode=_mcfg_sr['match_mode']))
                     await _writer_ref['w'].drain()
 
             while _team_active['flag'] and ts.get('epoch') == my_epoch:
@@ -4781,10 +4819,12 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             ts['err57_retry_at'] = 0.0
                             if int(ts.get('err57_step', 0) or 0) >= 2:
                                 ts['err57_step'] = 0
-                        if ts.get('use_minimal_start_match'):
+                        _gmode_sm = get_group_mode(group_id)
+                        _mcfg_sm = _MODE_CONFIGS.get(_gmode_sm, _MODE_CONFIGS['br_ranked'])
+                        if ts.get('use_minimal_start_match') and _mcfg_sm['match_mode'] == 1:
                             sm = jxe_br_start_match(int(oid), current_key, current_iv, region=account_region)
                         else:
-                            sm = start_match_team(int(oid), current_key, current_iv, region=account_region)
+                            sm = start_match_team(int(oid), current_key, current_iv, region=account_region, mode=_mcfg_sm['mode'], match_mode=_mcfg_sm['match_mode'])
                         if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
                             _writer_ref['w'].write(sm)
                             await _writer_ref['w'].drain()
@@ -4797,7 +4837,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 if ts.get('search_started_at') is None:
                                     ts['search_started_at'] = now_s
                             if not search_logged:
-                                print_info(f'[SEARCH] [{_grp_lbl}] Searching BR Ranked match ({current_search_region}, {req_sz}/{req_sz} squad, {int(MATCH_SEARCH_TIMEOUT)}s timeout)...')
+                                print_info(f"[SEARCH] [{_grp_lbl}] Searching {_mcfg_sm['label']} ({current_search_region}, {req_sz}/{req_sz} squad, {int(MATCH_SEARCH_TIMEOUT)}s timeout)...")
                                 search_logged = True
                             try:
                                 for _puid in list(ts['peers'].keys()):
@@ -5068,7 +5108,9 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
             conn_team_active = {'flag': True}
             _req_bots = _resolve_req_bots(ts)
             _req_sz = _resolve_req_team_size(ts)
-            _use_squad = TEAM_MODE and _req_sz > 1
+            _gmode_cur = get_group_mode(group_id)
+            _mcfg_cur = _MODE_CONFIGS.get(_gmode_cur, _MODE_CONFIGS['br_ranked'])
+            _use_squad = TEAM_MODE and _req_sz > 1 and bool(_mcfg_cur['squad'])
             try:
                 if bot_state.is_paused(uid_str) or ts.get('search_stopped'):
                     try:
@@ -5219,7 +5261,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 else:
                     await start_game_battle_royale(current_search_region, client_version, writer, current_key, current_iv)
                     _search_started_at['t'] = asyncio.get_running_loop().time()
-                    print_info(f'[SEARCH] Solo BR Ranked searching ({current_search_region})...')
+                    print_info(f"[SEARCH] [{_grp_lbl}] {uid_str} searching {_mcfg_cur['label']} ({current_search_region})...")
                 recv_buf = bytearray()
                 _q_diag_count = 0
 

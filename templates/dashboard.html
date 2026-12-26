@@ -783,12 +783,12 @@ html[data-theme="light"] .empty-standby{
 .msg.ok{display:block;background:var(--emerald-bg);color:var(--emerald)}
 .msg.err{display:block;background:var(--danger-bg);color:var(--danger)}
 
-/* iOS-26 Floating Liquid Glass Capsule Bottom Dock (4 Tabs) */
+/* iOS-26 Floating Liquid Glass Capsule Bottom Dock (5 Tabs) */
 .nav{
   position:fixed;left:50%;transform:translate3d(-50%,0,0);
   bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:160;
-  width:min(440px,calc(100% - 24px));padding:5px;border-radius:999px;
-  display:grid;grid-template-columns:repeat(4,1fr);gap:3px;
+  width:min(490px,calc(100% - 16px));padding:5px;border-radius:999px;
+  display:grid;grid-template-columns:repeat(5,1fr);gap:2px;
   background:var(--dock-bg);border:1px solid var(--rim);
   box-shadow:0 16px 36px -14px rgba(0,0,0,0.68),inset 0 1px 0 rgba(255,255,255,0.16);
 }
@@ -930,11 +930,12 @@ html[data-theme="light"] .empty-standby{
 html[data-theme="light"] .nav{box-shadow:0 16px 40px -12px rgba(0,0,0,0.18),inset 0 1px 0 #ffffff}
 .nav-btn{
   height:52px;border:0;border-radius:999px;background:transparent;
-  color:var(--text-3);font-size:10.5px;font-weight:650;
+  color:var(--text-3);font-size:10px;font-weight:650;white-space:nowrap;
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;
+  padding:0 2px;
   transition:background .22s ease,color .22s ease,transform .12s ease;
 }
-.nav-btn i{font-size:15px}
+.nav-btn i{font-size:14.5px}
 .nav-btn.active{background:var(--pill-active);color:var(--text)}
 .nav-btn:active{transform:scale(0.94)}
 
@@ -1453,6 +1454,91 @@ html[data-theme="light"][data-accent="emerald"]{
 .cfg-field input:focus{border-color:var(--accent-bd);box-shadow:var(--focus-ring)}
 .cfg-field.full{grid-column:1 / -1}
 
+/* Level Up Tab Styles */
+.lu-banner{
+  display:flex;align-items:flex-start;gap:12px;padding:14px 15px;border-radius:18px;margin-bottom:12px;
+  background:linear-gradient(135deg,rgba(16,185,129,0.12),rgba(56,189,248,0.08));
+  border:1px solid var(--accent-bd);
+}
+.lu-banner-ic{
+  width:38px;height:38px;border-radius:12px;flex-shrink:0;
+  display:flex;align-items:center;justify-content:center;
+  background:var(--emerald-bg);color:var(--emerald);font-size:16px;
+}
+.lu-banner-body{min-width:0}
+.lu-banner-title{font-size:13.5px;font-weight:760;color:var(--text);letter-spacing:-0.01em}
+.lu-banner-sub{font-size:12px;color:var(--text-2);line-height:1.45;margin-top:3px}
+.lu-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
+@media(max-width:640px){.lu-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.lu-global-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px}
+@media(max-width:560px){.lu-global-grid{grid-template-columns:1fr}}
+.lu-mode-btn{
+  display:flex;align-items:center;justify-content:center;gap:7px;
+  height:40px;padding:0 12px;border-radius:12px;border:1px solid var(--hairline);
+  background:var(--input-bg);color:var(--text-2);font-size:12.5px;font-weight:700;
+  font-family:inherit;cursor:pointer;transition:all .18s ease;white-space:nowrap;
+}
+.lu-mode-btn:hover{border-color:var(--accent-bd);color:var(--text)}
+.lu-mode-btn:active{transform:scale(0.97)}
+.lu-mode-btn:disabled{opacity:.55;cursor:not-allowed}
+.lu-mode-btn.active{background:var(--emerald-bg);border-color:var(--emerald);color:var(--emerald)}
+.lu-mode-btn.active.sky{background:rgba(56,189,248,0.14);border-color:var(--sky);color:var(--sky)}
+.lu-mode-btn.active.amber{background:rgba(245,158,11,0.14);border-color:#f59e0b;color:#f59e0b}
+.lu-squads{display:grid;gap:12px}
+.lu-sq-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.lu-sq-title{font-size:14.5px;font-weight:760;color:var(--text);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.lu-sq-sub{font-size:11.5px;color:var(--text-3);margin-top:3px;font-variant-numeric:tabular-nums}
+.lu-mode-tag{
+  display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;
+  font-size:10.5px;font-weight:740;letter-spacing:.02em;border:1px solid var(--hairline);
+  background:var(--surface-2);color:var(--text-2);
+}
+.lu-mode-tag.br_solo{background:var(--emerald-bg);border-color:var(--accent-bd);color:var(--emerald)}
+.lu-mode-tag.br_classic_squad{background:rgba(56,189,248,0.14);border-color:rgba(56,189,248,0.4);color:var(--sky)}
+.lu-mode-tag.br_ranked{background:rgba(245,158,11,0.14);border-color:rgba(245,158,11,0.4);color:#f59e0b}
+.lu-target-row{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0 12px;
+  padding-top:10px;border-top:1px solid var(--hairline);
+}
+.lu-target-row label{font-size:11px;font-weight:700;color:var(--text-3);text-transform:uppercase;letter-spacing:.05em}
+.lu-target-inp{
+  width:72px;height:34px;padding:0 9px;border-radius:10px;border:1px solid var(--hairline);
+  background:var(--input-bg);color:var(--text);font-size:13px;font-weight:700;font-family:inherit;
+  font-variant-numeric:tabular-nums;outline:0;text-align:center;
+}
+.lu-target-inp:focus{border-color:var(--accent-bd);box-shadow:var(--focus-ring)}
+.lu-target-save{
+  height:34px;padding:0 12px;border-radius:10px;border:1px solid var(--hairline);
+  background:var(--surface-2);color:var(--text);font-size:12px;font-weight:700;font-family:inherit;cursor:pointer;
+}
+.lu-target-save:hover{border-color:var(--accent-bd);color:var(--emerald)}
+.lu-bots{display:grid;gap:8px}
+.lu-bot{
+  display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:center;
+  padding:10px 12px;border-radius:14px;background:var(--input-bg);border:1px solid var(--hairline);
+}
+.lu-bot-name{font-size:13px;font-weight:720;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lu-bot-meta{font-size:11px;color:var(--text-3);margin-top:2px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lu-bot-right{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.lu-lv{
+  padding:3px 8px;border-radius:9px;font-size:11.5px;font-weight:780;font-variant-numeric:tabular-nums;
+  background:var(--surface-2);color:var(--text);border:1px solid var(--hairline);
+}
+.lu-lv.ready{background:var(--emerald-bg);border-color:var(--accent-bd);color:var(--emerald)}
+.lu-prog{grid-column:1 / -1;height:6px;border-radius:999px;background:var(--surface-2);overflow:hidden}
+.lu-prog-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,var(--sky),var(--emerald));transition:width .35s ease}
+.lu-prog-fill.ready{background:var(--emerald)}
+.lu-empty{padding:26px 16px;text-align:center;color:var(--text-3);font-size:13px}
+.lu-empty i{font-size:26px;margin-bottom:8px;opacity:.55;display:block}
+.lu-meta-note{font-size:11px;color:var(--text-3);margin-left:auto;font-variant-numeric:tabular-nums}
+.lu-global-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.lu-refresh-btn{
+  height:32px;padding:0 11px;border-radius:10px;border:1px solid var(--hairline);
+  background:var(--input-bg);color:var(--text-2);font-size:11.5px;font-weight:700;font-family:inherit;
+  display:inline-flex;align-items:center;gap:6px;cursor:pointer;
+}
+.lu-refresh-btn:hover{border-color:var(--accent-bd);color:var(--text)}
+
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
 </style>
@@ -1841,12 +1927,50 @@ html[data-theme="light"][data-accent="emerald"]{
         </div>
     </div>
 
+    <!-- LEVEL UP TAB -->
+    <div class="tab-page" id="page-levelup">
+        <div class="lu-banner">
+            <div class="lu-banner-ic"><i class="fa-solid fa-arrow-up-right-dots"></i></div>
+            <div class="lu-banner-body">
+                <div class="lu-banner-title">Battle Royale Level Up Manager</div>
+                <div class="lu-banner-sub">Low-level bots (e.g. Lv.2) can get rejected from BR Ranked with <b>051839</b>. Switch them to <b>BR Solo</b> or <b>Classic Squad</b> to farm EXP and raise ID level, then switch back to <b>BR Ranked</b> when ready.</div>
+            </div>
+        </div>
+
+        <div class="lu-kpis">
+            <div class="act-kpi"><div class="k"><i class="fa-solid fa-users"></i>Total Bots</div><div class="v" id="lu-kpi-total">0</div><div class="s" id="lu-kpi-online">0 online</div></div>
+            <div class="act-kpi"><div class="k"><i class="fa-solid fa-bolt"></i>Leveling</div><div class="v sky" id="lu-kpi-leveling">0</div><div class="s" id="lu-kpi-split">0 solo · 0 classic</div></div>
+            <div class="act-kpi"><div class="k"><i class="fa-solid fa-circle-check"></i>Target Ready</div><div class="v em" id="lu-kpi-ready">0</div><div class="s" id="lu-kpi-avg">Avg Lv. —</div></div>
+            <div class="act-kpi"><div class="k"><i class="fa-solid fa-star"></i>EXP Gained</div><div class="v em" id="lu-kpi-exp">+0</div><div class="s" id="lu-kpi-ranked">0 in BR Ranked</div></div>
+        </div>
+
+        <div class="card" style="margin-bottom:12px">
+            <div class="lu-global-head">
+                <div style="min-width:0">
+                    <div class="card-title">Switch All Squads</div>
+                    <div class="card-sub-inline">Change game mode for every squad at once and reconnect bots</div>
+                </div>
+                <button type="button" class="lu-refresh-btn" onclick="loadLevelUp(true)"><i class="fa-solid fa-rotate"></i>Refresh</button>
+            </div>
+            <div class="lu-global-grid" id="lu-global-actions">
+                <button type="button" class="lu-mode-btn" data-lu-scope="all" data-lu-mode="br_solo"><i class="fa-solid fa-person-running"></i>All → BR Solo</button>
+                <button type="button" class="lu-mode-btn" data-lu-scope="all" data-lu-mode="br_classic_squad"><i class="fa-solid fa-people-group"></i>All → Classic Squad</button>
+                <button type="button" class="lu-mode-btn" data-lu-scope="all" data-lu-mode="br_ranked"><i class="fa-solid fa-trophy"></i>All → BR Ranked</button>
+            </div>
+        </div>
+
+        <div class="lu-squads" id="lu-squads">
+            <div class="card lu-empty"><i class="fa-solid fa-spinner fa-spin"></i>Loading level-up squads...</div>
+        </div>
+    </div>
+
 </div>
 
-<!-- Bottom Floating Capsule Dock (4 Tabs) -->
+<!-- Bottom Floating Capsule Dock (5 Tabs) -->
 <nav class="nav" aria-label="Primary navigation">
     <button class="nav-btn active" data-tab="home" onclick="switchTab('home',this)"><i class="fa-solid fa-house"></i>Home</button>
     <button class="nav-btn" data-tab="activity" onclick="switchTab('activity',this)"><i class="fa-solid fa-wave-square"></i>Activity</button>
+    <button class="nav-btn" data-tab="levelup" onclick="switchTab('levelup',this)"><i class="fa-solid fa-arrow-up-right-dots"></i>Level Up</button>
     <button class="nav-btn" data-tab="guild" onclick="switchTab('guild',this)"><i class="fa-solid fa-shield-halved"></i>Guild</button>
     <button class="nav-btn" data-tab="settings" onclick="switchTab('settings',this)"><i class="fa-solid fa-gear"></i>Settings</button>
 </nav>
@@ -2199,10 +2323,198 @@ function switchTab(name, btn){
     const pg = document.getElementById("page-" + name);
     if(pg) pg.classList.add("active");
     if(name === "activity") renderActivityTab();
+    if(name === "levelup") loadLevelUp();
     if(name === "guild") renderGuildTab();
     if(name === "settings") loadSettings();
     window.scrollTo(0, 0);
 }
+
+const _LU_MODE_LABELS = {
+    br_solo: "BR Solo",
+    br_classic_squad: "Classic Squad",
+    br_ranked: "BR Ranked"
+};
+let _luBusy = false;
+
+async function loadLevelUp(showErr){
+    try{
+        const r = await fetch("/api/levelup/state");
+        const d = await r.json();
+        if(d && d.ok){
+            renderLevelUpView(d);
+        }else if(showErr){
+            toast((d && d.error) || "Could not load level-up data", "error");
+        }
+    }catch(e){
+        if(showErr) toast("Network error loading level-up data", "error");
+    }
+}
+
+function renderLevelUpView(data){
+    const s = data.summary || {};
+    const setT = (id, v) => { const el = document.getElementById(id); if(el) el.innerText = v; };
+    setT("lu-kpi-total", String(s.total_bots || 0));
+    setT("lu-kpi-online", String(s.online_bots || 0) + " online");
+    setT("lu-kpi-leveling", String(s.leveling_bots || 0));
+    setT("lu-kpi-split", String(s.solo_bots || 0) + " solo · " + String(s.classic_bots || 0) + " classic");
+    setT("lu-kpi-ready", String(s.ready_count || 0));
+    setT("lu-kpi-avg", "Avg Lv. " + (s.avg_level ? s.avg_level : "—"));
+    setT("lu-kpi-exp", "+" + Number(s.total_gained_exp || 0).toLocaleString());
+    setT("lu-kpi-ranked", String(s.ranked_bots || 0) + " in BR Ranked");
+
+    const box = document.getElementById("lu-squads");
+    if(!box) return;
+    const squads = Array.isArray(data.squads) ? data.squads : [];
+    if(!squads.length){
+        box.innerHTML = '<div class="card lu-empty"><i class="fa-solid fa-users-slash"></i>No squads created yet. Create a squad from Home to start leveling up bots.</div>';
+        return;
+    }
+
+    const activeEl = document.activeElement;
+    if(activeEl && activeEl.classList && activeEl.classList.contains("lu-target-inp") && box.contains(activeEl)){
+        return;
+    }
+
+    box.innerHTML = squads.map((sq) => {
+        const gid = String(sq.group_id || "");
+        const gm = String(sq.game_mode || "br_ranked");
+        const targetLv = Math.max(2, Math.min(100, Number(sq.target_level || 8)));
+        const bots = Array.isArray(sq.bots) ? sq.bots : [];
+        const modeLbl = _LU_MODE_LABELS[gm] || gm;
+        const btnCls = (key) => {
+            if(gm !== key) return "lu-mode-btn";
+            if(key === "br_classic_squad") return "lu-mode-btn active sky";
+            if(key === "br_ranked") return "lu-mode-btn active amber";
+            return "lu-mode-btn active";
+        };
+        const botHtml = bots.map((b) => {
+            const lv = Number(b.level || 2);
+            const pct = Math.max(0, Math.min(100, Math.round((lv / targetLv) * 100)));
+            const isReady = Boolean(b.ready || lv >= targetLv);
+            const st = String(b.status || "OFFLINE").toUpperCase();
+            const gx = Number(b.gained_exp || 0);
+            const mp = Number(b.matches_played || 0);
+            return (
+                '<div class="lu-bot">' +
+                    '<div style="min-width:0">' +
+                        '<div class="lu-bot-name">' + esc(b.nickname || b.uid || "Bot") + '</div>' +
+                        '<div class="lu-bot-meta">' + esc(b.uid || "") + ' · ' + esc(st) + ' · ' + mp + ' match' + (mp === 1 ? '' : 'es') + ' · +' + gx.toLocaleString() + ' EXP</div>' +
+                    '</div>' +
+                    '<div class="lu-bot-right">' +
+                        '<span class="lu-lv' + (isReady ? ' ready' : '') + '">' + (isReady ? '<i class="fa-solid fa-check"></i> ' : '') + 'Lv.' + lv + ' / ' + targetLv + '</span>' +
+                    '</div>' +
+                    '<div class="lu-prog"><div class="lu-prog-fill' + (isReady ? ' ready' : '') + '" style="width:' + pct + '%"></div></div>' +
+                '</div>'
+            );
+        }).join("");
+
+        return (
+            '<div class="card">' +
+                '<div class="lu-sq-head">' +
+                    '<div style="min-width:0">' +
+                        '<div class="lu-sq-title">' +
+                            '<span>' + esc(sq.clan_name || ("Guild " + (sq.clan_id || gid))) + '</span>' +
+                            '<span class="lu-mode-tag ' + esc(gm) + '">' + esc(modeLbl) + '</span>' +
+                        '</div>' +
+                        '<div class="lu-sq-sub">Squad ' + esc(gid) + ' · ' + esc(sq.region || "BD") + ' · ' + bots.length + ' bot' + (bots.length === 1 ? '' : 's') + ' · ' + Number(sq.ready_count || 0) + '/' + bots.length + ' ready · +' + Number(sq.total_gained_exp || 0).toLocaleString() + ' EXP</div>' +
+                    '</div>' +
+                '</div>' +
+                '<div class="lu-global-grid" style="margin-top:0">' +
+                    '<button type="button" class="' + btnCls("br_solo") + '" data-lu-scope="group" data-lu-group="' + esc(gid) + '" data-lu-mode="br_solo"><i class="fa-solid fa-person-running"></i>BR Solo</button>' +
+                    '<button type="button" class="' + btnCls("br_classic_squad") + '" data-lu-scope="group" data-lu-group="' + esc(gid) + '" data-lu-mode="br_classic_squad"><i class="fa-solid fa-people-group"></i>Classic Squad</button>' +
+                    '<button type="button" class="' + btnCls("br_ranked") + '" data-lu-scope="group" data-lu-group="' + esc(gid) + '" data-lu-mode="br_ranked"><i class="fa-solid fa-trophy"></i>BR Ranked</button>' +
+                '</div>' +
+                '<div class="lu-target-row">' +
+                    '<label>Target Level</label>' +
+                    '<input type="number" class="lu-target-inp" min="2" max="100" value="' + targetLv + '" data-lu-target-input="' + esc(gid) + '">' +
+                    '<button type="button" class="lu-target-save" data-lu-save-target="' + esc(gid) + '">Save</button>' +
+                    '<span class="lu-meta-note">' + (sq.ready_count === bots.length && bots.length > 0 ? 'Ready for BR Ranked' : 'Leveling to Lv.' + targetLv) + '</span>' +
+                '</div>' +
+                '<div class="lu-bots">' + botHtml + '</div>' +
+            '</div>'
+        );
+    }).join("");
+}
+
+async function switchLevelUpMode(scope, mode, groupId){
+    if(_luBusy) return;
+    _luBusy = true;
+    try{
+        const r = await fetch("/api/levelup/mode", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({ scope: scope, mode: mode, group_id: groupId || "" })
+        });
+        const d = await r.json();
+        if(d && d.ok){
+            const lbl = _LU_MODE_LABELS[mode] || mode;
+            toast("Switched " + (d.updated_squads || 0) + " squad(s) → " + lbl + " (" + (d.restarted_bots || 0) + " bot(s) restarting)", "success");
+            await loadLevelUp();
+        }else{
+            toast((d && d.error) || "Mode switch failed", "error");
+        }
+    }catch(e){
+        toast("Network error switching mode", "error");
+    }finally{
+        _luBusy = false;
+    }
+}
+
+async function applyLevelUpTarget(groupId, inputEl){
+    if(_luBusy || !groupId || !inputEl) return;
+    const raw = parseInt(inputEl.value, 10);
+    if(!Number.isFinite(raw) || raw < 2 || raw > 100){
+        toast("Target level must be between 2 and 100", "error");
+        return;
+    }
+    _luBusy = true;
+    try{
+        const r = await fetch("/api/levelup/mode", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({ scope: "group", group_id: groupId, target_level: raw })
+        });
+        const d = await r.json();
+        if(d && d.ok){
+            toast("Target level updated to Lv." + raw, "success");
+            await loadLevelUp();
+        }else{
+            toast((d && d.error) || "Could not save target level", "error");
+        }
+    }catch(e){
+        toast("Network error saving target level", "error");
+    }finally{
+        _luBusy = false;
+    }
+}
+
+(function bindLevelUpEvents(){
+    const ga = document.getElementById("lu-global-actions");
+    if(ga){
+        ga.addEventListener("click", (ev) => {
+            const btn = ev.target.closest("button[data-lu-mode]");
+            if(!btn) return;
+            switchLevelUpMode(btn.getAttribute("data-lu-scope") || "all", btn.getAttribute("data-lu-mode"), "");
+        });
+    }
+    const box = document.getElementById("lu-squads");
+    if(box){
+        box.addEventListener("click", (ev) => {
+            const modeBtn = ev.target.closest("button[data-lu-mode]");
+            if(modeBtn){
+                switchLevelUpMode(modeBtn.getAttribute("data-lu-scope") || "group", modeBtn.getAttribute("data-lu-mode"), modeBtn.getAttribute("data-lu-group") || "");
+                return;
+            }
+            const saveBtn = ev.target.closest("button[data-lu-save-target]");
+            if(saveBtn){
+                const gid = saveBtn.getAttribute("data-lu-save-target") || "";
+                const card = saveBtn.closest(".card");
+                const inp = card ? card.querySelector("input.lu-target-inp") : null;
+                applyLevelUpTarget(gid, inp);
+            }
+        });
+    }
+})();
 
 function renderSettingsView(s){
     if(!s) return;
@@ -4269,6 +4581,7 @@ setInterval(()=>{
     if(Date.now() < _touchScrollUntil) return;
     if(window.innerWidth <= 768 && document.querySelector(".modal-bg.active,.jxe-pop-bg.active,.notice-modal-bg.active,.premium-load.active")) return;
     loadBots();
+    if(document.getElementById("page-levelup")?.classList.contains("active")) loadLevelUp();
 }, 3500);
 setInterval(()=>{
     if(document.visibilityState === "visible") loadMe();

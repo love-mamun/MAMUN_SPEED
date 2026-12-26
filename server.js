@@ -1159,6 +1159,8 @@ app.get("/api/teams", requireAdmin, (req, res) => {
       clan_id: cid,
       region: reg,
       group_id: String(t.group_id || cid || "default"),
+      game_mode: ALLOWED_GAME_MODES.includes(String(t.game_mode || "")) ? String(t.game_mode) : "br_ranked",
+      target_level: Math.max(2, Math.min(100, Number.parseInt(String(t.target_level ?? 8), 10) || 8)),
       owner_username: t.owner_username || "admin",
       created_at: t.created_at || startTime,
       accounts: sanitizeTeamAccounts(t.accounts),
@@ -1784,6 +1786,187 @@ app.post("/api/settings/reset", requireAdmin, (_req, res) => {
   startSelfPing();
   addLog("[SETTINGS] Reset runtime overrides to fixed defaults.", "info");
   return res.json({ ok: true, settings: getPublicSettings() });
+});
+
+// Level Up (Battle Royale mode switching & level tracking)
+const ALLOWED_GAME_MODES = ["br_solo", "br_classic_squad", "br_ranked"];
+const LEVELUP_MODE_META = [
+  {
+    key: "br_solo",
+    label: "Battle Royale Solo",
+    short: "BR Solo",
+    desc: "Each bot plays solo Classic Battle Royale independently (recommended for Lv.2 bots blocked by 051839)",
+  },
+  {
+    key: "br_classic_squad",
+    label: "BR Classic Squad",
+    short: "Classic Squad",
+    desc: "4-bot unranked Battle Royale squad mode (match_mode=0)",
+  },
+  {
+    key: "br_ranked",
+    label: "BR Ranked Squad",
+    short: "BR Ranked",
+    desc: "4-bot ranked Battle Royale squad mode for guild glory",
+  },
+];
+
+app.get("/api/levelup/state", requireAdmin, (_req, res) => {
+  const squads = [];
+  let totalBots = 0;
+  let onlineBots = 0;
+  let levelingBots = 0;
+  let soloBots = 0;
+  let classicBots = 0;
+  let rankedBots = 0;
+  let readyCount = 0;
+  let totalGainedExp = 0;
+  let levelSum = 0;
+
+  for (const t of teams.values()) {
+    const gid = String(t.group_id || t.clan_id || "default");
+    const cid = String(t.clan_id || "");
+    const reg = normalizeRegion(t.region);
+    const gmRaw = String(t.game_mode || "br_ranked");
+    const gm = ALLOWED_GAME_MODES.includes(gmRaw) ? gmRaw : "br_ranked";
+    const targetLv = Math.max(2, Math.min(100, Number.parseInt(String(t.target_level ?? 8), 10) || 8));
+    const cSummary = buildClanSummary(cid, reg);
+    const ch = clanHistory.get(cid);
+    const cName = cSummary.clan_name || ch?.last_info?.clan_name || `Guild ${cid}`;
+
+    const bots = (t.accounts || []).map((a) => {
+      const auid = String(a.uid || "");
+      const aid = String(a.account_id || auid);
+      const live = getAccount(auid) || getAccount(aid) || {};
+      const st = String(live.status || "CONNECTING").toUpperCase();
+      const paused = Boolean(live.is_paused || st === "PAUSED");
+      const lv = Number(live.level || a.level || 2);
+      const exp = Number(live.exp || a.exp || 0);
+      const initExp = Number(live.initial_exp || exp);
+      const gx = Number(live.gained_exp ?? Math.max(0, exp - initExp));
+      const mp = Number(live.matches_played || live.matches || 0);
+      const am = Number(live.active_matches || 0);
+      const isOnline = !paused && /ONLINE|IN_MATCH|SEARCHING|IN_TEAM|JOINING|CONNECTING/.test(st);
+      const isReady = lv >= targetLv;
+
+      totalBots += 1;
+      levelSum += lv;
+      totalGainedExp += gx;
+      if (isOnline) onlineBots += 1;
+      if (isReady) readyCount += 1;
+      if (gm === "br_solo") {
+        soloBots += 1;
+        levelingBots += 1;
+      } else if (gm === "br_classic_squad") {
+        classicBots += 1;
+        levelingBots += 1;
+      } else {
+        rankedBots += 1;
+      }
+
+      return {
+        uid: String(live.uid || aid),
+        auth_uid: auid,
+        nickname: String(live.nickname || a.nickname || `AURA_${auid.slice(-4)}`),
+        region: String(live.region || reg),
+        status: st,
+        is_paused: paused,
+        level: lv,
+        exp,
+        initial_exp: initExp,
+        gained_exp: gx,
+        matches_played: mp,
+        active_matches: am,
+        target_level: targetLv,
+        ready: isReady,
+      };
+    });
+
+    squads.push({
+      group_id: gid,
+      clan_id: cid,
+      clan_name: cName,
+      region: reg,
+      game_mode: gm,
+      target_level: targetLv,
+      bots,
+      ready_count: bots.filter((b) => b.ready).length,
+      total_gained_exp: bots.reduce((acc, b) => acc + b.gained_exp, 0),
+    });
+  }
+
+  return res.json({
+    ok: true,
+    modes: LEVELUP_MODE_META,
+    squads,
+    summary: {
+      total_bots: totalBots,
+      online_bots: onlineBots,
+      leveling_bots: levelingBots,
+      solo_bots: soloBots,
+      classic_bots: classicBots,
+      ranked_bots: rankedBots,
+      ready_count: readyCount,
+      total_gained_exp: totalGainedExp,
+      avg_level: totalBots > 0 ? Math.round((levelSum / totalBots) * 10) / 10 : 0,
+    },
+  });
+});
+
+app.post("/api/levelup/mode", requireAdmin, (req, res) => {
+  const scope = String(req.body?.scope || "group").trim().toLowerCase();
+  let mode = String(req.body?.mode || "").trim().toLowerCase();
+  const groupId = String(req.body?.group_id || "").trim();
+  const rawTarget = req.body?.target_level;
+  let targetLevel = null;
+
+  if (rawTarget !== undefined && rawTarget !== null && String(rawTarget).trim() !== "") {
+    const parsed = Number.parseInt(String(rawTarget), 10);
+    if (!Number.isFinite(parsed)) {
+      return res.status(400).json({ ok: false, error: "Target level must be between 2 and 100" });
+    }
+    targetLevel = Math.max(2, Math.min(100, parsed));
+  }
+
+  if (!ALLOWED_GAME_MODES.includes(mode)) {
+    if (targetLevel === null) {
+      return res.status(400).json({ ok: false, error: "Invalid game mode" });
+    }
+    mode = "";
+  }
+
+  let updated = 0;
+  let restarted = 0;
+  for (const t of teams.values()) {
+    const gid = String(t.group_id || t.clan_id || "default");
+    if (scope !== "all" && gid !== groupId) continue;
+    if (mode) {
+      t.game_mode = mode;
+      restarted += (t.accounts || []).length;
+    }
+    if (targetLevel !== null) {
+      t.target_level = targetLevel;
+    }
+    updated += 1;
+  }
+
+  if (updated === 0) {
+    return res.status(404).json({ ok: false, error: "Squad not found" });
+  }
+
+  if (mode) {
+    const meta = LEVELUP_MODE_META.find((m) => m.key === mode);
+    addLog(`[LEVEL-UP] Switched ${updated} squad(s) (${restarted} bot(s)) -> ${meta ? meta.label : mode}`, "info");
+  }
+
+  return res.json({
+    ok: true,
+    scope,
+    mode: mode || null,
+    target_level: targetLevel,
+    updated_squads: updated,
+    restarted_bots: restarted,
+  });
 });
 
 // 404 fallback for unknown API routes

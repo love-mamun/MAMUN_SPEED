@@ -4061,9 +4061,18 @@ async def api_teams(request):
         }
 
         squad_gid = str(t.get("group_id") or cid or "default")
+        squad_mode = str(t.get("game_mode") or br_engine.get_group_mode(squad_gid) or "br_ranked")
+        if squad_mode not in ("br_ranked", "br_classic_squad", "br_solo"):
+            squad_mode = "br_ranked"
+        try:
+            squad_target_lv = max(2, min(100, int(t.get("target_level") or 8)))
+        except Exception:
+            squad_target_lv = 8
         matched_cnt = sum(1 for b in bots_live if b.get("in_guild"))
         t_copy["accounts"] = _sanitize_team_accounts(t.get("accounts", []))
         t_copy["group_id"] = squad_gid
+        t_copy["game_mode"] = squad_mode
+        t_copy["target_level"] = squad_target_lv
         t_copy["clan_name"] = c_summary["clan_name"]
         t_copy["clan_info"] = c_summary
         t_copy["group_glory"] = group_member_glory
@@ -4989,6 +4998,8 @@ def create_web_app() -> aiohttp.web.Application:
     app.router.add_post("/api/settings/upload", api_settings_upload)
     app.router.add_get("/api/settings/template", api_settings_template)
     app.router.add_post("/api/settings/reset", api_settings_reset)
+    app.router.add_get("/api/levelup/state", api_levelup_state)
+    app.router.add_post("/api/levelup/mode", api_levelup_mode)
     app.router.add_post("/api/user/start_guild", api_start_guild)
     app.router.add_post("/api/user/start_guild_custom", api_start_guild_custom)
     app.router.add_get("/api/user/squad_info", api_squad_info)
@@ -4998,6 +5009,198 @@ def create_web_app() -> aiohttp.web.Application:
     app.router.add_post("/api/user/change_password", api_change_password)
 
     return app
+
+
+_ALLOWED_GAME_MODES = ("br_solo", "br_classic_squad", "br_ranked")
+_LEVELUP_MODE_META = [
+    {"key": "br_solo", "label": "Battle Royale Solo", "short": "BR Solo", "desc": "Each bot plays solo Classic Battle Royale independently (recommended for Lv.2 bots blocked by 051839)"},
+    {"key": "br_classic_squad", "label": "BR Classic Squad", "short": "Classic Squad", "desc": "4-bot unranked Battle Royale squad mode (match_mode=0)"},
+    {"key": "br_ranked", "label": "BR Ranked Squad", "short": "BR Ranked", "desc": "4-bot ranked Battle Royale squad mode for guild glory"},
+]
+
+
+def _persist_team_levelup_meta(group_id: str, game_mode: Optional[str] = None, target_level: Optional[int] = None) -> Optional[dict]:
+    if not os.path.exists(TEAMS_DIR):
+        return None
+    for fname in os.listdir(TEAMS_DIR):
+        if not (fname.startswith("group_") and fname.endswith(".json")):
+            continue
+        fpath = os.path.join(TEAMS_DIR, fname)
+        try:
+            with open(fpath, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            gid = str(data.get("group_id") or data.get("clan_id") or "")
+            if gid != str(group_id):
+                continue
+            if game_mode is not None and game_mode in _ALLOWED_GAME_MODES:
+                data["game_mode"] = game_mode
+            if target_level is not None:
+                data["target_level"] = max(2, min(100, int(target_level)))
+            tmp = fpath + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+            os.replace(tmp, fpath)
+            _invalidate_teams_memo()
+            return data
+        except Exception:
+            continue
+    return None
+
+
+async def api_levelup_state(request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    teams = load_all_team_files()
+    hist = _load_clan_history()
+    squads = []
+    total_bots = 0
+    online_bots = 0
+    leveling_bots = 0
+    solo_bots = 0
+    classic_bots = 0
+    ranked_bots = 0
+    ready_count = 0
+    total_gained_exp = 0
+    level_sum = 0
+    for t in teams:
+        gid = str(t.get("group_id") or t.get("clan_id") or "default")
+        cid = str(t.get("clan_id") or "")
+        reg = str(t.get("region") or "BD").upper()
+        gm = str(t.get("game_mode") or br_engine.get_group_mode(gid) or "br_ranked")
+        if gm not in _ALLOWED_GAME_MODES:
+            gm = "br_ranked"
+        try:
+            target_lv = max(2, min(100, int(t.get("target_level") or 8)))
+        except Exception:
+            target_lv = 8
+        c_name = (
+            ((_clan_info_cache.get(cid) or {}).get("data") or {}).get("clan_name")
+            or ((hist.get(cid, {}) or {}).get("last_info") or {}).get("clan_name")
+            or f"Guild {cid}"
+        )
+        bots = []
+        for a in t.get("accounts", []):
+            auid = str(a.get("uid") or "")
+            aid = str(a.get("account_id") or auid)
+            live = bot_state.get_account(auid) or bot_state.get_account(aid)
+            st = str(live.get("status") or "CONNECTING").upper()
+            paused = bool(live.get("is_paused") or st == "PAUSED")
+            lv = int(live.get("level") or a.get("level") or 2)
+            exp = int(live.get("exp") or a.get("exp") or 0)
+            init_exp = int(live.get("initial_exp") or exp)
+            gx = int(live.get("gained_exp") or max(0, exp - init_exp))
+            mp = int(live.get("matches_played", live.get("matches", 0)) or 0)
+            am = int(live.get("active_matches", 0) or 0)
+            is_online = (not paused) and any(k in st for k in ("ONLINE", "IN_MATCH", "SEARCHING", "IN_TEAM", "JOINING", "CONNECTING"))
+            is_ready = lv >= target_lv
+            total_bots += 1
+            level_sum += lv
+            total_gained_exp += gx
+            if is_online:
+                online_bots += 1
+            if is_ready:
+                ready_count += 1
+            if gm == "br_solo":
+                solo_bots += 1
+                leveling_bots += 1
+            elif gm == "br_classic_squad":
+                classic_bots += 1
+                leveling_bots += 1
+            else:
+                ranked_bots += 1
+            bots.append({
+                "uid": str(live.get("uid") or aid),
+                "auth_uid": auid,
+                "nickname": str(live.get("nickname") or a.get("nickname") or f"AURA_{auid[-4:]}"),
+                "region": str(live.get("region") or reg),
+                "status": st,
+                "is_paused": paused,
+                "level": lv,
+                "exp": exp,
+                "initial_exp": init_exp,
+                "gained_exp": gx,
+                "matches_played": mp,
+                "active_matches": am,
+                "target_level": target_lv,
+                "ready": is_ready,
+            })
+        squads.append({
+            "group_id": gid,
+            "clan_id": cid,
+            "clan_name": c_name,
+            "region": reg,
+            "game_mode": gm,
+            "target_level": target_lv,
+            "bots": bots,
+            "ready_count": sum(1 for b in bots if b["ready"]),
+            "total_gained_exp": sum(b["gained_exp"] for b in bots),
+        })
+    return aiohttp.web.json_response({
+        "ok": True,
+        "modes": _LEVELUP_MODE_META,
+        "squads": squads,
+        "summary": {
+            "total_bots": total_bots,
+            "online_bots": online_bots,
+            "leveling_bots": leveling_bots,
+            "solo_bots": solo_bots,
+            "classic_bots": classic_bots,
+            "ranked_bots": ranked_bots,
+            "ready_count": ready_count,
+            "total_gained_exp": total_gained_exp,
+            "avg_level": round(level_sum / total_bots, 1) if total_bots > 0 else 0,
+        },
+    })
+
+
+async def api_levelup_mode(request):
+    _, err = _require_admin(request)
+    if err:
+        return err
+    body, jerr = await _read_json(request)
+    if jerr:
+        return jerr
+    scope = str(body.get("scope") or "group").strip().lower()
+    mode = str(body.get("mode") or "").strip().lower()
+    group_id = str(body.get("group_id") or "").strip()
+    raw_target = body.get("target_level")
+    target_level = None
+    if raw_target is not None and str(raw_target).strip() != "":
+        try:
+            target_level = max(2, min(100, int(raw_target)))
+        except Exception:
+            return aiohttp.web.json_response({"ok": False, "error": "Target level must be between 2 and 100"}, status=400)
+    if mode not in _ALLOWED_GAME_MODES:
+        if target_level is None:
+            return aiohttp.web.json_response({"ok": False, "error": "Invalid game mode"}, status=400)
+        mode = ""
+    teams = load_all_team_files()
+    updated = 0
+    restarted = 0
+    for t in teams:
+        gid = str(t.get("group_id") or t.get("clan_id") or "default")
+        if scope != "all" and gid != group_id:
+            continue
+        saved = _persist_team_levelup_meta(gid, game_mode=(mode or None), target_level=target_level)
+        team_obj = saved or t
+        if mode:
+            br_engine.set_group_mode(gid, mode)
+            restarted += _restart_team_accounts(team_obj)
+        updated += 1
+    if updated == 0:
+        return aiohttp.web.json_response({"ok": False, "error": "Squad not found"}, status=404)
+    if mode:
+        lbl = next((m["label"] for m in _LEVELUP_MODE_META if m["key"] == mode), mode)
+        bot_state.log(f"[LEVEL-UP] Switched {updated} squad(s) ({restarted} bot(s)) -> {lbl}", "info")
+    return aiohttp.web.json_response({
+        "ok": True,
+        "scope": scope,
+        "mode": mode or None,
+        "target_level": target_level,
+        "updated_squads": updated,
+        "restarted_bots": restarted,
+    })
 
 
 def _restart_self_ping_task():
@@ -5127,6 +5330,10 @@ async def main():
             gid = team.get("group_id", "default")
             reg = team.get("region", "BD")
             clan = team.get("clan_id", "")
+            saved_gm = str(team.get("game_mode") or "br_ranked")
+            if saved_gm not in _ALLOWED_GAME_MODES:
+                saved_gm = "br_ranked"
+            br_engine.set_group_mode(gid, saved_gm)
             br_engine.set_group_expected_bots(gid, len(team.get("accounts", [])))
             for a in team.get("accounts", []):
                 uid = str(a.get("uid"))
