@@ -5182,15 +5182,16 @@ async def api_levelup_mode(request):
         gid = str(t.get("group_id") or t.get("clan_id") or "default")
         if scope != "all" and gid != group_id:
             continue
+        prev_mode = str(t.get("game_mode") or br_engine.get_group_mode(gid) or "br_ranked")
         saved = _persist_team_levelup_meta(gid, game_mode=(mode or None), target_level=target_level)
         team_obj = saved or t
-        if mode:
+        if mode and (prev_mode != mode or scope != "all"):
             br_engine.set_group_mode(gid, mode)
             restarted += _restart_team_accounts(team_obj)
         updated += 1
     if updated == 0:
         return aiohttp.web.json_response({"ok": False, "error": "Squad not found"}, status=404)
-    if mode:
+    if mode and restarted > 0:
         lbl = next((m["label"] for m in _LEVELUP_MODE_META if m["key"] == mode), mode)
         bot_state.log(f"[LEVEL-UP] Switched {updated} squad(s) ({restarted} bot(s)) -> {lbl}", "info")
     return aiohttp.web.json_response({

@@ -4054,6 +4054,29 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, curre
             if _cfev6 is not None:
                 _cfev6.set()
             return False
+        if _sub_cmd == 16 and uid_str == ldr_uid and pl > 200 and _hdr_rf.get(5):
+            _diag_ep = int(ts.get('epoch', 0) or 0)
+            if int(ts.get('last_tstate_diag_epoch', -1)) != _diag_ep:
+                ts['last_tstate_diag_epoch'] = _diag_ep
+                try:
+                    _f5_raw = _hdr_rf[5][0]
+                    _mf = _raw_fields_multi(bytes(_f5_raw)) if isinstance(_f5_raw, (bytes, bytearray)) else {}
+                    _tobj = _mf
+                    if _mf.get(1) and isinstance(_mf[1][0], (bytes, bytearray)):
+                        _tobj = _raw_fields_multi(bytes(_mf[1][0]))
+                    _sc = {k: v[0] for k, v in _tobj.items() if isinstance(v[0], int)}
+                    _f10h = _tobj.get(10, [b''])[0]
+                    _f10s = bytes(_f10h).hex() if isinstance(_f10h, (bytes, bytearray)) else ''
+                    _m_info = []
+                    for _mb in _tobj.get(6, [])[:6]:
+                        if isinstance(_mb, (bytes, bytearray)):
+                            _mm = _raw_fields_multi(bytes(_mb))
+                            _muid = _mm.get(1, [None])[0]
+                            _mflags = {k: v[0] for k, v in _mm.items() if k in (2, 3, 4, 5, 7, 8, 9, 10, 12, 13, 14) and isinstance(v[0], int)}
+                            _m_info.append(f'{_muid}:{_mflags}')
+                    print_info(f'[TEAM-STATE {uid_str}] scalars={_sc} f10={_f10s} f24={len(_tobj.get(24, []))} members={_m_info}')
+                except Exception as _dte:
+                    print_warning(f'[TEAM-STATE {uid_str}] parse err: {_dte}')
         if _err_code == 57 and uid_str == ldr_uid and (not _hdr_rf.get(5)):
             async with ts['lock']:
                 _step57 = int(ts.get('err57_step', 0) or 0)
@@ -4068,10 +4091,7 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, curre
                 elif _step57 == 1:
                     ts['err57_step'] = 2
                     ts['err57_retry_at'] = 0.0
-                    if _gm57 == 'br_classic_squad':
-                        print_error(f'[MATCH-ERR 57] {uid_str} (br_classic_squad/{_prof57}): queue ALSO rejected (051839) — switch to BR Solo (0319) in Level Up page to level up Lv.2 bots')
-                    else:
-                        print_error(f'[MATCH-ERR 57] {uid_str} ({_gm57}/{_prof57}): queue ALSO rejected (051839) — switch to BR Solo (0319) in Level Up page to raise account level')
+                    print_error(f'[MATCH-ERR 57] {uid_str} ({_gm57}/{_prof57}): server rejected 0519 squad queue (051839) — check [TEAM-STATE] above or test BR Solo (0319)')
             return False
         if _err_code not in (None, 0) and _err_code not in (1, 2, 7, 9) and (uid_str == ldr_uid or DEBUG_TEAM_PACKETS):
             print_warning(f'[TEAM-ERR {uid_str}] 05 err_code={_err_code} sub={_sub_cmd} has_f5={bool(_hdr_rf.get(5))} len={pl} hex={hex_data[:48]}')
@@ -5418,6 +5438,10 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 await _trigger_squad_restart(ts, f'Search cycle reset ({int(MATCH_SEARCH_TIMEOUT)}s) -> rotating leader', rotate_leader=True)
                                 raise ConnectionError('Search timeout rotate restart')
                             if do_refresh:
+                                if int(ts.get('err57_step', 0) or 0) >= 2:
+                                    print_warning(f'[MATCH-ERR 57] Queue still rejected (051839) -> keeping valid login sessions & retrying squad (no token wipe)')
+                                    await _trigger_squad_restart(ts, 'err_code=57 persisted -> rotating leader without token wipe', rotate_leader=True)
+                                    raise ConnectionError('Squad err57 retry')
                                 print_warning(f'[SEARCH] {c_timeouts}x search timeouts -> refreshing login session for squad')
                                 async with ts['lock']:
                                     for _pinfo in ts['peers'].values():
