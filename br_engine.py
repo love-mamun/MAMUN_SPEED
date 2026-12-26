@@ -4019,6 +4019,19 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, curre
             is_creating = bool(ts.get('team_creating'))
             ldr_uid = ts.get('leader_uid')
             inv_sent = bool(ts.get('invites_sent', False))
+        if _err_code == 57 and uid_str == ldr_uid and (not _hdr_rf.get(5)):
+            async with ts['lock']:
+                _step57 = int(ts.get('err57_step', 0) or 0)
+                if _step57 == 0:
+                    ts['err57_step'] = 1
+                    ts['use_minimal_start_match'] = True
+                    ts['err57_retry_at'] = time.time() + 0.8
+                    ts['queue_cooldown_at'] = 0.0
+                    print_warning(f'[MATCH-ERR 57] {uid_str}: full start_match rejected (051839) -> retrying with minimal jxe_br_start_match')
+                elif _step57 == 1:
+                    ts['err57_step'] = 2
+                    print_error(f'[MATCH-ERR 57] {uid_str}: minimal jxe_br_start_match ALSO rejected (051839) — server is blocking queue for this squad/level/mode/IP')
+            return False
         if _err_code not in (None, 0) and _err_code not in (1, 2, 7, 9) and (uid_str == ldr_uid or DEBUG_TEAM_PACKETS):
             print_warning(f'[TEAM-ERR {uid_str}] 05 err_code={_err_code} sub={_sub_cmd} has_f5={bool(_hdr_rf.get(5))} len={pl} hex={hex_data[:48]}')
         if _err_code in (1, 2, 7, 9) and (not _hdr_rf.get(5)):
@@ -4710,7 +4723,10 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         pass
                 await asyncio.sleep(0.03)
                 if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
-                    _writer_ref['w'].write(start_match_team(int(oid_val), current_key, current_iv, region=account_region))
+                    if ts.get('use_minimal_start_match'):
+                        _writer_ref['w'].write(jxe_br_start_match(int(oid_val), current_key, current_iv, region=account_region))
+                    else:
+                        _writer_ref['w'].write(start_match_team(int(oid_val), current_key, current_iv, region=account_region))
                     await _writer_ref['w'].drain()
 
             while _team_active['flag'] and ts.get('epoch') == my_epoch:
@@ -4762,7 +4778,13 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             ts['queue_acked'] = False
                             ts['queue_ack_event'] = asyncio.Event()
                             ts['pk_code'] = None
-                        sm = start_match_team(int(oid), current_key, current_iv, region=account_region)
+                            ts['err57_retry_at'] = 0.0
+                            if int(ts.get('err57_step', 0) or 0) >= 2:
+                                ts['err57_step'] = 0
+                        if ts.get('use_minimal_start_match'):
+                            sm = jxe_br_start_match(int(oid), current_key, current_iv, region=account_region)
+                        else:
+                            sm = start_match_team(int(oid), current_key, current_iv, region=account_region)
                         if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
                             _writer_ref['w'].write(sm)
                             await _writer_ref['w'].drain()
@@ -4935,6 +4957,15 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 async with ts['lock']:
                                     ts['search_started_at'] = now_cd
                                 last_start_sent_at = time.time()
+                        elif int(ts.get('err57_step', 0) or 0) == 1 and float(ts.get('err57_retry_at', 0.0) or 0.0) > 0.0 and time.time() >= float(ts.get('err57_retry_at', 0.0) or 0.0):
+                            async with ts['lock']:
+                                ts['err57_retry_at'] = 0.0
+                            oid = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
+                            try:
+                                await _sync_reready_and_start(oid)
+                            except Exception:
+                                pass
+                            last_start_sent_at = time.time()
                         elif _q_age >= 10.0:
                             oid = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
                             try:
