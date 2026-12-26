@@ -196,7 +196,7 @@ BR_MODE_ID = 1
 BR_MAP_ID = 1
 ANTI_AFK_MIN_INTERVAL = 1.8
 ANTI_AFK_MAX_INTERVAL = 3.5
-MATCH_SEARCH_TIMEOUT = 45.0
+MATCH_SEARCH_TIMEOUT = 120.0
 MATCH_WATCHDOG_CHECK = 10.0
 REGION_ROTATION_LIST = ['ID', 'SG', 'TH', 'MY', 'VN', 'PH']
 REGION_ROTATE_EVERY_N = 2
@@ -5106,10 +5106,19 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             except Exception:
                                 pass
                             last_start_sent_at = time.time()
-                        elif _q_age >= 10.0:
+                        elif _q_age >= 30.0:
                             oid = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
                             try:
-                                await _sync_reready_and_start(oid)
+                                _gmode_q = get_group_mode(group_id)
+                                _mcfg_q = _MODE_CONFIGS.get(_gmode_q, _MODE_CONFIGS['br_ranked'])
+                                if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
+                                    _pkt_q = (
+                                        jxe_br_start_match(int(oid), current_key, current_iv, region=account_region)
+                                        if ts.get('use_minimal_start_match')
+                                        else start_match_team(int(oid), current_key, current_iv, region=account_region, mode=_mcfg_q['mode'], match_mode=_mcfg_q['match_mode'])
+                                    )
+                                    _writer_ref['w'].write(_pkt_q)
+                                    await _writer_ref['w'].drain()
                             except Exception:
                                 pass
                             last_start_sent_at = time.time()
