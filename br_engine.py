@@ -742,6 +742,7 @@ def set_group_mode(group_id: Optional[str], mode_key: str) -> str:
     ts['err57_step'] = 0
     ts['err57_retry_at'] = 0.0
     ts['use_minimal_start_match'] = False
+    ts['create_team_profile'] = 0
     return mk
 
 def get_group_mode(group_id: Optional[str]) -> str:
@@ -1500,10 +1501,10 @@ _BRR_14_3 = '7e585b531407064e5c060f5c545605510454060e0f565a0855000f5700035a53050
 _BRR_14_7 = '1c07444b420505050507161c627f716373697b5f547150535453'
 _BRR_14_11 = 'bbSQ68RnTqvPAtV2KyoVlUpGpMXJXdsTiFVIfJ+7BSOgmZQUjUvIfl0abSNF8A1HaobXTtLCKIlke271rUesYIqWs6tBxcqptWSENyp+OpIiHEebgPPkp8mJfTKx7/xyTOd5+r5nUtDiWOsvk4x70kFRzYYsXslFyxgcs7i+Gd8pistEh4oIKBhK/pqObAPonP2MRfykXVlwr2aqYNWaiKvwg160yg5QMrxBhKPEktDUEREOLOOqTn7BgyPCchOSmO3O8665pTjHzZx4wKV+Hz7KcuPNqZMWBrsFwcw8/eACZfvSWDZKhXivvchspGQatFjdQV83z+czsP+ALOPx2Rvf1Yw1LAp5PgOw2clCOQ9hOxyyv8mq4RDK1cJDGOT/L8xrv08eZpExjA7g5P6uf0B8To3U8sKTKHevbdoRAC/lUfWL9PaS6jLp9cN9VLgpe1/xpLkc8dw9X4PpGswKOeeuR2Vm8oX15lhOWj3oLMfzgXssimHxrAQrRG/nHre5Nn4cXhnA/MAG3SrDErspw+lquHeq4ZGjUpxo+fjKk2SymcYgAO2RW0IsyV9b9vJ5j771OZd2PJs05ThGtVgFA/hWg/tAmYv5S0y4y52b1AOiaqtkmp6HNjguqYIaE90v5uOmlBOBeMwMD/Lb3mRs9vQRTZNxN3nsQ/2FZwMbt52n3pUNmSvfLyacmJ1nZy2LDTIXAbRXgk561x4='
 
-def jxe_br_create_team(key, iv, game_version='1.135.3', region='BD'):
+def jxe_br_create_team(key, iv, game_version='1.135.3', region='BD', mode=1, match_mode=1):
     reg = str(region or 'BD').upper()
-    fields = {1: 1, 2: {2: bytes.fromhex('01'), 3: 1, 4: 3, 5: 'en', 8: [{1: 'IDC2', 3: reg}, {1: 'IDC3', 3: reg}, {1: 'IDC1', 3: reg}], 9: 2, 10: bytes.fromhex('01090a0b1219202729'), 11: 1, 13: 1, 14: {1: _BRR_14_1, 2: 181, 3: bytes.fromhex(_BRR_14_3), 4: 'vYY]', 6: 12, 7: bytes.fromhex(_BRR_14_7), 8: str(game_version or '1.135.2'), 9: 6, 10: 1, 11: b'\x03' + _BRR_14_11.encode()}, 19: 329, 21: bytes.fromhex('374f521955'), 24: OB56_MAP_RESOURCES}}
-    return jxe_br_create_packet(jxe_br_create_proto(fields).hex(), _jxe_br_prefix(reg), key, iv)
+    fields = {1: 1, 2: {2: bytes.fromhex('01'), 3: int(mode), 4: 3, 5: 'en', 8: [{1: 'IDC2', 3: reg}, {1: 'IDC3', 3: reg}, {1: 'IDC1', 3: reg}], 9: 2, 10: bytes.fromhex('01090a0b1219202729'), 11: 1, 13: int(match_mode), 14: {1: _BRR_14_1, 2: 181, 3: bytes.fromhex(_BRR_14_3), 4: 'vYY]', 6: 12, 7: bytes.fromhex(_BRR_14_7), 8: str(game_version or '1.135.3'), 9: 6, 10: 1, 11: b'\x03' + _BRR_14_11.encode()}, 19: 329, 21: bytes.fromhex('374f521955'), 24: OB56_MAP_RESOURCES}}
+    return jxe_br_create_packet(jxe_br_create_proto(fields).hex(), _sq_prefix('05', reg), key, iv)
 
 def jxe_br_create_proto(fields):
     return create_proto(fields)
@@ -4056,15 +4057,21 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, curre
         if _err_code == 57 and uid_str == ldr_uid and (not _hdr_rf.get(5)):
             async with ts['lock']:
                 _step57 = int(ts.get('err57_step', 0) or 0)
+                _gm57 = str(ts.get('game_mode') or 'br_ranked')
+                _prof57 = 'ob56' if int(ts.get('create_team_profile', 0) or 0) == 0 else 'legacy'
                 if _step57 == 0:
                     ts['err57_step'] = 1
                     ts['use_minimal_start_match'] = True
                     ts['err57_retry_at'] = time.time() + 0.8
                     ts['queue_cooldown_at'] = 0.0
-                    print_warning(f'[MATCH-ERR 57] {uid_str}: full start_match rejected (051839) -> retrying with minimal jxe_br_start_match')
+                    print_warning(f'[MATCH-ERR 57] {uid_str} ({_gm57}/{_prof57}): start_match_team rejected (051839) -> retrying with minimal jxe_br_start_match')
                 elif _step57 == 1:
                     ts['err57_step'] = 2
-                    print_error(f'[MATCH-ERR 57] {uid_str}: queue rejected (051839) — switch to Battle Royale Solo / Classic in Level Up page to raise account level')
+                    ts['err57_retry_at'] = 0.0
+                    if _gm57 == 'br_classic_squad':
+                        print_error(f'[MATCH-ERR 57] {uid_str} (br_classic_squad/{_prof57}): queue ALSO rejected (051839) — switch to BR Solo (0319) in Level Up page to level up Lv.2 bots')
+                    else:
+                        print_error(f'[MATCH-ERR 57] {uid_str} ({_gm57}/{_prof57}): queue ALSO rejected (051839) — switch to BR Solo (0319) in Level Up page to raise account level')
             return False
         if _err_code not in (None, 0) and _err_code not in (1, 2, 7, 9) and (uid_str == ldr_uid or DEBUG_TEAM_PACKETS):
             print_warning(f'[TEAM-ERR {uid_str}] 05 err_code={_err_code} sub={_sub_cmd} has_f5={bool(_hdr_rf.get(5))} len={pl} hex={hex_data[:48]}')
@@ -4570,7 +4577,11 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 try:
                     _gmode_ct = get_group_mode(group_id)
                     _mcfg_ct = _MODE_CONFIGS.get(_gmode_ct, _MODE_CONFIGS['br_ranked'])
-                    pkt = create_team(current_key, current_iv, region=account_region, game_version=client_version, mode=_mcfg_ct['mode'], match_mode=_mcfg_ct['match_mode'])
+                    _ct_prof = int(ts.get('create_team_profile', 0) or 0)
+                    if _ct_prof == 0:
+                        pkt = jxe_br_create_team(current_key, current_iv, game_version=client_version, region=account_region, mode=_mcfg_ct['mode'], match_mode=_mcfg_ct['match_mode'])
+                    else:
+                        pkt = create_team(current_key, current_iv, region=account_region, game_version=client_version, mode=_mcfg_ct['mode'], match_mode=_mcfg_ct['match_mode'])
                     if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
                         _writer_ref['w'].write(pkt)
                         await _writer_ref['w'].drain()
@@ -4594,9 +4605,15 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     await _team_member_join(uid_str, ts=ts, confirmed=True)
                     created_ok = True
                     break
-                # Server rejected create_team (051801) or timed out: leave any stale server team and retry
-                _ct_why = 'rejected (051801)' if cf_ev.is_set() else 'timeout'
-                print_warning(f'[SQUAD] {uid_str} create_team attempt #{_ct_try + 1} {_ct_why}')
+                # Server rejected create_team or timed out: leave any stale server team and toggle profile fallback
+                _ct_why = 'rejected' if cf_ev.is_set() else 'timeout'
+                _ct_cur = int(ts.get('create_team_profile', 0) or 0)
+                if _ct_cur == 0:
+                    async with ts['lock']:
+                        ts['create_team_profile'] = 1
+                    print_warning(f'[SQUAD] {uid_str} create_team (ob56) attempt #{_ct_try + 1} {_ct_why} -> falling back to legacy profile')
+                else:
+                    print_warning(f'[SQUAD] {uid_str} create_team (legacy) attempt #{_ct_try + 1} {_ct_why}')
                 try:
                     if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
                         _writer_ref['w'].write(leave_team(int(own_id_num), current_key, current_iv, region=account_region))
@@ -4761,7 +4778,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
                     _gmode_sr = get_group_mode(group_id)
                     _mcfg_sr = _MODE_CONFIGS.get(_gmode_sr, _MODE_CONFIGS['br_ranked'])
-                    if ts.get('use_minimal_start_match') and _mcfg_sr['match_mode'] == 1:
+                    if ts.get('use_minimal_start_match'):
                         _writer_ref['w'].write(jxe_br_start_match(int(oid_val), current_key, current_iv, region=account_region))
                     else:
                         _writer_ref['w'].write(start_match_team(int(oid_val), current_key, current_iv, region=account_region, mode=_mcfg_sr['mode'], match_mode=_mcfg_sr['match_mode']))
@@ -4821,7 +4838,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 ts['err57_step'] = 0
                         _gmode_sm = get_group_mode(group_id)
                         _mcfg_sm = _MODE_CONFIGS.get(_gmode_sm, _MODE_CONFIGS['br_ranked'])
-                        if ts.get('use_minimal_start_match') and _mcfg_sm['match_mode'] == 1:
+                        if ts.get('use_minimal_start_match'):
                             sm = jxe_br_start_match(int(oid), current_key, current_iv, region=account_region)
                         else:
                             sm = start_match_team(int(oid), current_key, current_iv, region=account_region, mode=_mcfg_sm['mode'], match_mode=_mcfg_sm['match_mode'])
@@ -5434,7 +5451,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     hex_data = data.hex()
                     pl = len(data)
                     no_response_count = 0
-                    if _use_squad and ts.get('leader_uid') == uid_str and ts.get('searching') and (not ts.get('queue_acked')) and _q_diag_count < 6:
+                    if ((_use_squad and ts.get('leader_uid') == uid_str and ts.get('searching') and (not ts.get('queue_acked'))) or ((not _use_squad) and _search_started_at['t'] is not None)) and _q_diag_count < 6:
                         if not hex_data.startswith('02') and not hex_data.startswith('0600'):
                             _q_diag_count += 1
                             print_info(f'[QUEUE-RX {uid_str}] #{_q_diag_count} len={pl} hex={hex_data[:64]}')
