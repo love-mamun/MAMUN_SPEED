@@ -2778,6 +2778,8 @@ class MoveState:
 
     def _on_own_state(self, content):
         if not content or len(content) < 16 or content[0] != 0 or content[1] != 2:
+            if content and self.last_2001_head is None:
+                self.last_2001_head = f'skip:{content[:8].hex()}'
             return
         if self.slot is not None and self.server_pos is not None:
             now_p = time.monotonic()
@@ -2926,13 +2928,16 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
         except asyncio.TimeoutError:
             return False
     next_report = time.time() + AUTO_MOVE_SPAWN_TIMEOUT
+    logged_wait = False
     while state.slot is None or state.server_pos is None:
-        if time.time() > next_report and DEBUG_TEAM_PACKETS:
-            print_warning(f'[MOVE]{label} waiting own-state: {state.diagnostics()}')
-            next_report = time.time() + AUTO_MOVE_SPAWN_TIMEOUT
+        if time.time() > next_report and (not logged_wait or DEBUG_TEAM_PACKETS):
+            print_warning(f'[MOVE]{label} waiting own-state: {state.diagnostics()} | head={state.last_2001_head}')
+            logged_wait = True
+            next_report = time.time() + 30.0
         if await wait(0.15):
             return
     pos = list(state.server_pos)
+    print_success(f'[MOVE]{label} active! cmd={getattr(state, "sync_move_cmd", MSG_PLAYER_STATE_SYNC)} slot={state.slot} pos=({int(pos[0])},{int(pos[1])},{int(pos[2])})')
     seen_seq = state.server_update_seq
     heading = random.uniform(-math.pi, math.pi)
     anchor = list(pos)
