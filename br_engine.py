@@ -4019,6 +4019,8 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, curre
             is_creating = bool(ts.get('team_creating'))
             ldr_uid = ts.get('leader_uid')
             inv_sent = bool(ts.get('invites_sent', False))
+        if _err_code not in (None, 0) and _err_code not in (1, 2, 7, 9) and (uid_str == ldr_uid or DEBUG_TEAM_PACKETS):
+            print_warning(f'[TEAM-ERR {uid_str}] 05 err_code={_err_code} sub={_sub_cmd} has_f5={bool(_hdr_rf.get(5))} len={pl} hex={hex_data[:48]}')
         if _err_code in (1, 2, 7, 9) and (not _hdr_rf.get(5)):
             if uid_str == ldr_uid or DEBUG_TEAM_PACKETS:
                 print_warning(f'[TEAM-ERR {uid_str}] 05 err_code={_err_code} sub={_sub_cmd} creating={is_creating} searching={bool(ts.get("searching"))} hex={hex_data[:32]}')
@@ -5188,6 +5190,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     _search_started_at['t'] = asyncio.get_running_loop().time()
                     print_info(f'[SEARCH] Solo BR Ranked searching ({current_search_region})...')
                 recv_buf = bytearray()
+                _q_diag_count = 0
 
                 async def _read_next_frame():
                     while True:
@@ -5358,6 +5361,10 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     hex_data = data.hex()
                     pl = len(data)
                     no_response_count = 0
+                    if _use_squad and ts.get('leader_uid') == uid_str and ts.get('searching') and (not ts.get('queue_acked')) and _q_diag_count < 6:
+                        if not hex_data.startswith('02') and not hex_data.startswith('0600'):
+                            _q_diag_count += 1
+                            print_info(f'[QUEUE-RX {uid_str}] #{_q_diag_count} len={pl} hex={hex_data[:64]}')
                     if DEBUG_TEAM_PACKETS and (not hex_data.startswith('0300')) and (not hex_data.startswith('0600')):
                         print_info(f'[RAW-IN {uid_str}] len={pl} prefix={hex_data[:24]}')
                     if hex_data.startswith('0b00') and pl >= 6:
