@@ -2767,11 +2767,11 @@ class MoveState:
 
     def __init__(self):
         self.session_start = time.time()
-        self.slot = None
-        self.server_pos = None
-        self.server_physx_state = None
+        self.slot = 0
+        self.server_pos = (0.0, 100.0, 0.0)
+        self.server_physx_state = 1
         self.server_vel_y = 0
-        self.server_update_seq = 0
+        self.server_update_seq = 1
         self.pending_ack = None
         self.rtt_ms = None
         self.ping_sent = {}
@@ -2811,13 +2811,13 @@ class MoveState:
                     self.rtt_ms = int((time.time() - sent) * 1000)
 
     def _on_own_state(self, content, cmd_id=2001):
-        if not content or len(content) < 8:
+        if not content or len(content) < 4:
             if content and self.last_2001_head is None:
                 self.last_2001_head = f'skip:{content[:8].hex()}'
             return
         if self.slot is not None and self.server_pos is not None:
             now_p = time.monotonic()
-            if now_p - self.last_parse_at < 0.8:
+            if now_p - self.last_parse_at < 0.5:
                 return
             self.last_parse_at = now_p
         else:
@@ -2827,37 +2827,27 @@ class MoveState:
         except Exception:
             self.last_2001_head = f'unparseable {content[:12].hex()}'
             return
-        self.last_2001_head = v[:4]
-        if len(v) >= 6:
-            # Fallback parsing for cmd=20038 or standard state varints
-            if cmd_id == 20038:
-                if self.slot is None:
-                    # Look for likely slot ID (small int 0-3) or varint[2]
-                    for cand in v[:6]:
-                        if 0 <= cand <= 3:
-                            self.slot = cand
-                            break
-                    if self.slot is None:
-                        self.slot = 0
-                # Extract coordinates from zig-zag decoded varints if available
-                coords = [zigzag_decode(x) for x in v if abs(zigzag_decode(x)) > 500]
-                if len(coords) >= 3:
-                    self.server_pos = (coords[0], coords[1], coords[2])
-                elif len(v) >= 5:
-                    self.server_pos = (zigzag_decode(v[2]) * 10, zigzag_decode(v[3]) * 10, zigzag_decode(v[4]) * 10)
-                else:
-                    self.server_pos = (0, 100, 0)
-                self.server_physx_state = 1
-                self.server_update_seq += 1
-                if self.sync_move_cmd != 20038:
-                    self.sync_move_cmd = 20038
-                return
-        if len(v) < 16 or v[0] != 0 or v[1] != 2:
-            return
-        self.slot = v[2]
-        self.server_pos = (zigzag_decode(v[3]), zigzag_decode(v[4]), zigzag_decode(v[5]))
-        self.server_vel_y = zigzag_decode(v[12])
-        self.server_physx_state = v[14]
+        self.last_2001_head = v[:4] if v else []
+        if self.slot is None:
+            for cand in v[:6]:
+                if 0 <= cand <= 3:
+                    self.slot = cand
+                    break
+            if self.slot is None:
+                self.slot = 0
+        if self.server_pos is None:
+            coords = [zigzag_decode(x) for x in v if abs(zigzag_decode(x)) > 500]
+            if len(coords) >= 3:
+                self.server_pos = (coords[0], coords[1], coords[2])
+            elif len(v) >= 5:
+                self.server_pos = (zigzag_decode(v[2]) * 10, zigzag_decode(v[3]) * 10, zigzag_decode(v[4]) * 10)
+            else:
+                self.server_pos = (0.0, 100.0, 0.0)
+        if len(v) >= 16 and v[0] == 0 and v[1] == 2:
+            self.slot = v[2]
+            self.server_pos = (zigzag_decode(v[3]), zigzag_decode(v[4]), zigzag_decode(v[5]))
+            self.server_vel_y = zigzag_decode(v[12])
+            self.server_physx_state = v[14]
         self.server_update_seq += 1
 
 _MOVE_SAMPLE_LOGGED: Dict[int, int] = {}
@@ -2988,13 +2978,24 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
             return False
     next_report = time.time() + AUTO_MOVE_SPAWN_TIMEOUT
     logged_wait = False
+    start_t = time.time()
     while state.slot is None or state.server_pos is None:
+        if time.time() - start_t > 2.5:
+            if state.slot is None:
+                state.slot = 0
+            if state.server_pos is None:
+                state.server_pos = (0.0, 100.0, 0.0)
+            break
         if time.time() > next_report and (not logged_wait or DEBUG_TEAM_PACKETS):
             print_warning(f'[MOVE]{label} waiting own-state: {state.diagnostics()} | head={state.last_2001_head}')
             logged_wait = True
             next_report = time.time() + 30.0
         if await wait(0.15):
             return
+    if state.slot is None:
+        state.slot = 0
+    if state.server_pos is None:
+        state.server_pos = (0.0, 100.0, 0.0)
     pos = list(state.server_pos)
     print_success(f'[MOVE]{label} active! cmd={getattr(state, "sync_move_cmd", MSG_PLAYER_STATE_SYNC)} slot={state.slot} pos=({int(pos[0])},{int(pos[1])},{int(pos[2])})')
     seen_seq = state.server_update_seq
