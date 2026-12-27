@@ -3024,32 +3024,26 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
             pose = 5 if px_state == 4 else 0
             heading += random.uniform(-0.08, 0.08)
         else:
-            if target is None or now - target_set_at > 8.0:
+            if target is None or now - target_set_at > 3.0 or math.hypot(target[0] - pos[0], target[2] - pos[2]) < 120.0:
                 ang = random.uniform(-math.pi, math.pi)
-                dist = random.uniform(400.0, AUTO_MOVE_RADIUS)
+                dist = random.uniform(600.0, AUTO_MOVE_RADIUS)
                 target = (anchor[0] + math.sin(ang) * dist, pos[1], anchor[2] + math.cos(ang) * dist)
                 target_set_at = now
             dx = target[0] - pos[0]
             dz = target[2] - pos[2]
-            if math.hypot(dx, dz) < 120.0:
-                target = None
-                move_input = (0, 0)
-                vel = (0, 0, 0)
-                pose = 0
-            else:
-                want = math.atan2(dx, dz)
-                diff = (want - heading + math.pi) % (2 * math.pi) - math.pi
-                max_turn = math.radians(AUTO_MOVE_TURN_PER_TICK)
-                heading += max(-max_turn, min(max_turn, diff))
-                ux, uz = (math.sin(heading), math.cos(heading))
-                stick = (ux * 100, 0.0, uz * 100)
-                move_input = (stick[0], stick[2])
-                speed = AUTO_MOVE_RUN_SPEED * random.uniform(0.85, 1.05)
-                step = speed * dt_ms / 100.0
-                vel = (ux * speed, 0, uz * speed)
-                pose = 2
-                pos[0] += ux * step
-                pos[2] += uz * step
+            want = math.atan2(dx, dz)
+            diff = (want - heading + math.pi) % (2 * math.pi) - math.pi
+            max_turn = math.radians(AUTO_MOVE_TURN_PER_TICK * 2)
+            heading += max(-max_turn, min(max_turn, diff))
+            ux, uz = (math.sin(heading), math.cos(heading))
+            stick = (round(ux * 100), 0.0, round(uz * 100))
+            move_input = (stick[0], stick[2])
+            speed = AUTO_MOVE_RUN_SPEED * random.uniform(0.9, 1.1)
+            step = speed * dt_ms / 100.0
+            vel = (ux * speed, 0, uz * speed)
+            pose = 2
+            pos[0] += ux * step
+            pos[2] += uz * step
         facing = (math.sin(heading), 0.0, math.cos(heading))
         rtt = state.rtt_ms if state.rtt_ms is not None else AUTO_MOVE_DEFAULT_RTT
         ack = None
