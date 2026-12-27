@@ -2769,7 +2769,7 @@ class MoveState:
         self.session_start = time.time()
         self.slot = 0
         self.server_pos = (0.0, 100.0, 0.0)
-        self.server_physx_state = 1
+        self.server_physx_state = 0
         self.server_vel_y = 0
         self.server_update_seq = 1
         self.pending_ack = None
@@ -3018,8 +3018,8 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
         px_state = int(state.server_physx_state or 0)
         ux, uz = (math.sin(heading), math.cos(heading))
         stick = (round(ux * 100), 0.0, round(uz * 100))
-        if px_state != 0:
-            move_input = (-71, 71) if px_state in (2, 4) else (0, 0)
+        if px_state in (2, 4):
+            move_input = (-71, 71)
             vel = (0, int(state.server_vel_y or 0), 0)
             pose = 5 if px_state == 4 else 0
             heading += random.uniform(-0.08, 0.08)
