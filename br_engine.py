@@ -2795,18 +2795,12 @@ class MoveState:
             oid = frame['orderId']
             if frame['cmd'] == 130 or self.pending_ack is None or (oid - self.pending_ack & 65535 < 32768):
                 self.pending_ack = oid
-        if frame['cmd'] in (MSG_PLAYER_STATE_SYNC, 2001, 20001) and not (frame.get('flags', 0) & 17):
-            self._on_own_state(frame['content'] or b'')
-        elif frame['cmd'] in (20038, 2038, 20011, 20012, 20000, 130):
+        if frame['cmd'] in (MSG_PLAYER_STATE_SYNC, 2001, 20001, 20038) and not (frame.get('flags', 0) & 17):
+            self._on_own_state(frame['content'] or b'', frame['cmd'])
+        elif frame['cmd'] in (2038, 20011, 20012, 20000, 130):
             _c_obs = frame.get('content') or b''
             _cmd_obs = frame['cmd']
-            if _cmd_obs == 20038 and self.sample_20038_cnt < 2 and len(_c_obs) > 0:
-                self.sample_20038_cnt += 1
-                self.sample_20038 = f'f={frame.get("flags", 0)} len={len(_c_obs)} hex={_c_obs[:64].hex()}'
-                if _MOVE_SAMPLE_LOGGED.get(_cmd_obs, 0) < 2:
-                    _MOVE_SAMPLE_LOGGED[_cmd_obs] = _MOVE_SAMPLE_LOGGED.get(_cmd_obs, 0) + 1
-                    print_info(f'[SYNC-SAMPLE] cmd={_cmd_obs} {self.sample_20038}')
-            elif _cmd_obs != 20038 and len(_c_obs) > 0 and _MOVE_SAMPLE_LOGGED.get(_cmd_obs, 0) < 1:
+            if len(_c_obs) > 0 and _MOVE_SAMPLE_LOGGED.get(_cmd_obs, 0) < 1:
                 _MOVE_SAMPLE_LOGGED[_cmd_obs] = 1
                 print_info(f'[SYNC-SAMPLE] cmd={_cmd_obs} f={frame.get("flags", 0)} len={len(_c_obs)} hex={_c_obs[:64].hex()}')
         elif frame['cmd'] == 3:
@@ -2816,14 +2810,14 @@ class MoveState:
                 if sent is not None:
                     self.rtt_ms = int((time.time() - sent) * 1000)
 
-    def _on_own_state(self, content):
-        if not content or len(content) < 16 or content[0] != 0 or content[1] != 2:
+    def _on_own_state(self, content, cmd_id=2001):
+        if not content or len(content) < 8:
             if content and self.last_2001_head is None:
                 self.last_2001_head = f'skip:{content[:8].hex()}'
             return
         if self.slot is not None and self.server_pos is not None:
             now_p = time.monotonic()
-            if now_p - self.last_parse_at < 1.5:
+            if now_p - self.last_parse_at < 0.8:
                 return
             self.last_parse_at = now_p
         else:
@@ -2834,6 +2828,30 @@ class MoveState:
             self.last_2001_head = f'unparseable {content[:12].hex()}'
             return
         self.last_2001_head = v[:4]
+        if len(v) >= 6:
+            # Fallback parsing for cmd=20038 or standard state varints
+            if cmd_id == 20038:
+                if self.slot is None:
+                    # Look for likely slot ID (small int 0-3) or varint[2]
+                    for cand in v[:6]:
+                        if 0 <= cand <= 3:
+                            self.slot = cand
+                            break
+                    if self.slot is None:
+                        self.slot = 0
+                # Extract coordinates from zig-zag decoded varints if available
+                coords = [zigzag_decode(x) for x in v if abs(zigzag_decode(x)) > 500]
+                if len(coords) >= 3:
+                    self.server_pos = (coords[0], coords[1], coords[2])
+                elif len(v) >= 5:
+                    self.server_pos = (zigzag_decode(v[2]) * 10, zigzag_decode(v[3]) * 10, zigzag_decode(v[4]) * 10)
+                else:
+                    self.server_pos = (0, 100, 0)
+                self.server_physx_state = 1
+                self.server_update_seq += 1
+                if self.sync_move_cmd != 20038:
+                    self.sync_move_cmd = 20038
+                return
         if len(v) < 16 or v[0] != 0 or v[1] != 2:
             return
         self.slot = v[2]
