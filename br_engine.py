@@ -825,6 +825,10 @@ async def _trigger_squad_restart(ts: dict, reason: str='Squad restart', rotate_l
         ts['invites_sent'] = False
         ts['pk_code'] = None
         ts['last_accept'] = {}
+        ts['err57_step'] = 0
+        ts['err57_retry_at'] = 0.0
+        ts['create_team_profile'] = 0
+        ts['use_minimal_start_match'] = False
         if rotate_leader and len(ts.get('known_uids') or ()) > 1:
             ordered_uids = sorted(str(u) for u in ts['known_uids'])
             cur_ldr = str(ts.get('fixed_leader') or ts.get('leader_uid') or '')
@@ -4997,7 +5001,10 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             async with ts['lock']:
                                 ts['searching'] = True
                                 ts['search_started_at'] = now_s2
-                            print_info(f'[SEARCH] [{_grp_lbl}] Active match ended -> searching next BR Ranked match ({current_search_region}, 4/4 squad)...')
+                            _gm_l1 = get_group_mode(group_id)
+                            _ml_l1 = _MODE_CONFIGS.get(_gm_l1, _MODE_CONFIGS['br_ranked'])['label']
+                            _ul_l1 = 'duo' if _gm_l1 == 'lone_wolf' else 'squad'
+                            print_info(f'[SEARCH] [{_grp_lbl}] Active match ended -> searching next {_ml_l1} ({current_search_region}, {req_sz}/{req_sz} {_ul_l1})...')
                             continue
                         oid = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
                         try:
@@ -5008,7 +5015,10 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             async with ts['lock']:
                                 ts['searching'] = True
                                 ts['search_started_at'] = now_s2
-                            print_info(f'[SEARCH] [{_grp_lbl}] Active match ended -> searching next BR Ranked match ({current_search_region}, 4/4 squad)...')
+                            _gm_l2 = get_group_mode(group_id)
+                            _ml_l2 = _MODE_CONFIGS.get(_gm_l2, _MODE_CONFIGS['br_ranked'])['label']
+                            _ul_l2 = 'duo' if _gm_l2 == 'lone_wolf' else 'squad'
+                            print_info(f'[SEARCH] [{_grp_lbl}] Active match ended -> searching next {_ml_l2} ({current_search_region}, {req_sz}/{req_sz} {_ul_l2})...')
                         except Exception:
                             pass
                     elif not ts.get('queue_acked') and not ts.get('pk_code') and last_start_sent_at > 0.0:
@@ -5091,7 +5101,10 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                     async with ts['lock']:
                                         ts['searching'] = True
                                         ts['search_started_at'] = now_s3
-                                    print_info(f'[SEARCH] [{_grp_lbl}] Slot opened -> searching next BR Ranked match ({current_search_region}, {req_sz}/{req_sz} squad)...')
+                                    _gm_l3 = get_group_mode(group_id)
+                                    _ml_l3 = _MODE_CONFIGS.get(_gm_l3, _MODE_CONFIGS['br_ranked'])['label']
+                                    _ul_l3 = 'duo' if _gm_l3 == 'lone_wolf' else 'squad'
+                                    print_info(f'[SEARCH] [{_grp_lbl}] Slot opened -> searching next {_ml_l3} ({current_search_region}, {req_sz}/{req_sz} {_ul_l3})...')
                                     continue
                                 oid = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
                                 try:
@@ -5102,7 +5115,10 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                     async with ts['lock']:
                                         ts['searching'] = True
                                         ts['search_started_at'] = now_s3
-                                    print_info(f'[SEARCH] [{_grp_lbl}] Slot ready -> searching next BR Ranked match ({current_search_region}, {req_sz}/{req_sz} squad)...')
+                                    _gm_l4 = get_group_mode(group_id)
+                                    _ml_l4 = _MODE_CONFIGS.get(_gm_l4, _MODE_CONFIGS['br_ranked'])['label']
+                                    _ul_l4 = 'duo' if _gm_l4 == 'lone_wolf' else 'squad'
+                                    print_info(f'[SEARCH] [{_grp_lbl}] Slot ready -> searching next {_ml_l4} ({current_search_region}, {req_sz}/{req_sz} {_ul_l4})...')
                                 except Exception:
                                     pass
                             elif _q_age >= 5.0:
@@ -5574,8 +5590,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     hex_data = data.hex()
                     pl = len(data)
                     no_response_count = 0
-                    if ((_use_squad and ts.get('leader_uid') == uid_str and ts.get('searching') and (not ts.get('queue_acked'))) or ((not _use_squad) and _search_started_at['t'] is not None)) and _q_diag_count < 6:
-                        if not hex_data.startswith('02') and not hex_data.startswith('0600'):
+                    if ((_use_squad and ts.get('leader_uid') == uid_str and ts.get('searching') and (not ts.get('queue_acked'))) or ((not _use_squad) and _search_started_at['t'] is not None)) and _q_diag_count < 12:
+                        if hex_data.startswith(('05', '03', '0b', '11')) or pl >= 18:
                             _q_diag_count += 1
                             print_info(f'[QUEUE-RX {uid_str}] #{_q_diag_count} len={pl} hex={hex_data[:64]}')
                     if DEBUG_TEAM_PACKETS and (not hex_data.startswith('0300')) and (not hex_data.startswith('0600')):
