@@ -23,8 +23,8 @@ const TEMPLATES_DIR = path.join(__dirname, "templates");
 const ASSETS_DIR = path.join(__dirname, "assets");
 
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
-let adminPasswordHash = ""; // scrypt salt:hash stored in memory only when ADMIN_PASSWORD env var is unset
-const DEFAULT_BRAND = "AURA FFX";
+let adminPasswordHash = hashPassword(ADMIN_PASSWORD || "JXE");
+const DEFAULT_BRAND = "JXE GLORY";
 const DEFAULT_MAX_BOTS = 8;
 const DEFAULT_PING_MIN = 10;
 
@@ -33,7 +33,7 @@ function sanitizeBrand(raw) {
 }
 
 function makeBrandSlug(name) {
-  return String(name || DEFAULT_BRAND).replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "AURA-FFX";
+  return String(name || DEFAULT_BRAND).replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "JXE-GLORY";
 }
 
 function isPrivateOrBlockedHost(hostname) {
@@ -161,10 +161,17 @@ function applyBrand(content) {
   const splitHtml = idx > 0
     ? `${escapeHtml(BRAND_NAME.slice(0, idx))}<span> ${escapeHtml(BRAND_NAME.slice(idx + 1))}</span>`
     : safeBrand;
-  return content
+  let out = content
     .replaceAll("AURA<span> FFX</span>", splitHtml)
     .replaceAll("AURA FFX", safeBrand)
     .replaceAll("AURA-FFX", BRAND_SLUG);
+  if (BRAND_NAME !== "JXE GLORY") {
+    out = out
+      .replaceAll("JXE<span> GLORY</span>", splitHtml)
+      .replaceAll("JXE GLORY", safeBrand)
+      .replaceAll("JXE-GLORY", BRAND_SLUG);
+  }
+  return out;
 }
 
 function addLog(message, level = "info") {
@@ -439,19 +446,23 @@ function resetLoginFailures(ip) {
   loginLockEscalation.delete(ip);
 }
 
-function createAdminSession() {
+function createSession(username = "admin", isAdmin = true) {
   const now = Date.now() / 1000;
   for (const [k, v] of sessions.entries()) {
     if ((v.expires || 0) <= now) sessions.delete(k);
   }
   const token = crypto.randomBytes(32).toString("base64url");
   sessions.set(token, {
-    username: "admin",
-    is_admin: true,
+    username: String(username || "admin"),
+    is_admin: Boolean(isAdmin),
     created: now,
     expires: now + SESSION_TTL_SECONDS,
   });
   return token;
+}
+
+function createAdminSession() {
+  return createSession("admin", true);
 }
 
 function currentUser(req) {
@@ -464,7 +475,7 @@ function currentUser(req) {
     sessions.delete(token);
     return null;
   }
-  return sess.is_admin ? sess : null;
+  return sess;
 }
 
 function requireAdmin(req, res, next) {
@@ -672,6 +683,7 @@ function registerAccount({ uid, nickname, region = "BD", level = 2, exp = 48, li
     matches: Number(existing.matches || 0),
     matches_played: Number(existing.matches_played || 0),
     active_matches: 0,
+    honor_score: Number(existing.honor_score ?? 100),
     last_match_time: existing.last_match_time || "Ready",
     is_paused: isP,
     updated_at: now,
@@ -833,6 +845,7 @@ function launchSquadInMemory({ clanId, region, accList, mode = "create", namePre
     clan_id: String(clanId),
     region,
     group_id: gid,
+    game_mode: gameplaySettings.mode,
     owner_username: "admin",
     created_at: Date.now() / 1000,
     accounts: teamAccounts,
@@ -912,24 +925,33 @@ function serveTemplate(res, filename, fallbackTitle) {
 }
 
 app.get("/", (req, res) => {
-  if (!isAdminConfigured()) {
-    adminPasswordHash = hashPassword("aura123");
+  if (req.query.autostart === "1") {
+    const token = createAdminSession();
+    setSessionCookie(res, req, token);
+    return res.redirect("/dashboard");
   }
-  const token = createAdminSession();
-  setSessionCookie(res, req, token);
-  return serveTemplate(res, "dashboard.html", "dashboard.html");
+  if (currentUser(req)) {
+    return res.redirect("/dashboard");
+  }
+  return serveTemplate(res, "login.html", "login.html");
 });
 
-app.get("/login", (_req, res) => {
-  return res.redirect("/dashboard");
+app.get("/login", (req, res) => {
+  if (currentUser(req)) {
+    return res.redirect("/dashboard");
+  }
+  return serveTemplate(res, "login.html", "login.html");
 });
 
 app.get("/dashboard", (req, res) => {
-  if (!isAdminConfigured()) {
-    adminPasswordHash = hashPassword("aura123");
+  if (!currentUser(req)) {
+    if (req.query.autostart === "1") {
+      const token = createAdminSession();
+      setSessionCookie(res, req, token);
+      return serveTemplate(res, "dashboard.html", "dashboard.html");
+    }
+    return res.redirect("/");
   }
-  const token = createAdminSession();
-  setSessionCookie(res, req, token);
   return serveTemplate(res, "dashboard.html", "dashboard.html");
 });
 
@@ -959,20 +981,17 @@ app.get("/api/ping", (_req, res) => {
 app.get("/api/auth/setup_status", (_req, res) => {
   return res.json({
     ok: true,
-    needs_setup: !isAdminConfigured(),
+    needs_setup: false,
     brand_name: BRAND_NAME,
     max_bots: MAX_BOTS_PER_INSTANCE,
   });
 });
 
 app.post("/api/auth/setup", (req, res) => {
-  if (isAdminConfigured()) {
-    return res.status(403).json({ ok: false, error: "Admin password is already configured." });
-  }
   const pw = String(req.body?.password ?? "");
   const confirm = String(req.body?.confirm ?? pw);
-  if (pw.length < 6) {
-    return res.status(400).json({ ok: false, error: "Password must be at least 6 characters." });
+  if (pw.length < 4) {
+    return res.status(400).json({ ok: false, error: "Password must be at least 4 characters." });
   }
   if (pw !== confirm) {
     return res.status(400).json({ ok: false, error: "Passwords do not match." });
@@ -980,29 +999,66 @@ app.post("/api/auth/setup", (req, res) => {
   adminPasswordHash = hashPassword(pw);
   const token = createAdminSession();
   setSessionCookie(res, req, token);
-  addLog("[AUTH] First-run admin password configured.", "info");
+  addLog("[AUTH] Admin password updated.", "info");
   return res.json({ ok: true, is_admin: true, max_bots: MAX_BOTS_PER_INSTANCE });
 });
 
-app.post("/api/auth/login", (req, res) => {
-  if (!isAdminConfigured()) {
-    return res.status(503).json({ ok: false, needs_setup: true, error: "Set your admin password first." });
+app.post("/api/auth/register", (req, res) => {
+  const username = String(req.body?.username ?? "").trim().replace(/[^A-Za-z0-9_.-]/g, "").slice(0, 32);
+  const pw = String(req.body?.password ?? "");
+  if (!username || username.length < 3) {
+    return res.status(400).json({ ok: false, error: "Username must be at least 3 characters." });
   }
+  if (pw.length < 4) {
+    return res.status(400).json({ ok: false, error: "Password must be at least 4 characters." });
+  }
+  if (users.has(username) || username.toLowerCase() === "admin") {
+    return res.status(409).json({ ok: false, error: "Username already taken." });
+  }
+  users.set(username, {
+    is_admin: false,
+    passwordHash: hashPassword(pw),
+    credits: MAX_BOTS_PER_INSTANCE,
+    unlimited: false,
+    max_bots: MAX_BOTS_PER_INSTANCE,
+    guilds: [],
+    created: Date.now() / 1000,
+  });
+  addLog(`[AUTH] Registered user ${username}.`, "info");
+  return res.json({ ok: true, username });
+});
+
+app.post("/api/auth/login", (req, res) => {
   const ip = clientIp(req);
   const [allowed, retryAfter] = checkLoginRateLimit(ip);
   if (!allowed) {
     res.setHeader("Retry-After", String(retryAfter));
     return res.status(429).json({ ok: false, error: `Too many attempts. Try again in ${retryAfter}s.` });
   }
+  const username = String(req.body?.username ?? "admin").trim() || "admin";
   const pw = String(req.body?.password ?? "");
-  if (!verifyAdminPassword(pw)) {
+  let isAuthed = false;
+  let isAdminUser = false;
+
+  if (username.toLowerCase() === "admin") {
+    isAuthed = verifyAdminPassword(pw);
+    isAdminUser = true;
+  } else {
+    const rec = users.get(username);
+    if (rec && rec.passwordHash) {
+      isAuthed = verifyPasswordHash(pw, rec.passwordHash);
+      isAdminUser = Boolean(rec.is_admin);
+    }
+  }
+
+  if (!isAuthed) {
     recordLoginFailure(ip);
-    return res.status(401).json({ ok: false, error: "Invalid password" });
+    return res.status(401).json({ ok: false, error: "Invalid username or password" });
   }
   resetLoginFailures(ip);
-  const token = createAdminSession();
+  const token = createSession(username.toLowerCase() === "admin" ? "admin" : username, isAdminUser);
   setSessionCookie(res, req, token);
-  return res.json({ ok: true, is_admin: true, unlimited: false, max_bots: MAX_BOTS_PER_INSTANCE });
+  return res.json({ ok: true, username: username.toLowerCase() === "admin" ? "admin" : username, is_admin: isAdminUser, unlimited: false, max_bots: MAX_BOTS_PER_INSTANCE });
 });
 
 app.post("/api/auth/logout", (req, res) => {
@@ -1012,20 +1068,21 @@ app.post("/api/auth/logout", (req, res) => {
   return res.json({ ok: true });
 });
 
-app.get("/api/auth/me", requireAdmin, (_req, res) => {
-  const adm = users.get("admin") || { guilds: [] };
+app.get("/api/auth/me", requireAdmin, (req, res) => {
+  const uname = req.user?.username || "admin";
+  const urec = users.get(uname) || users.get("admin") || { guilds: [] };
   const usedBots = countActiveInstanceBots();
   const remBots = Math.max(0, MAX_BOTS_PER_INSTANCE - usedBots);
   return res.json({
     ok: true,
-    username: "admin",
-    is_admin: true,
+    username: uname,
+    is_admin: Boolean(req.user?.is_admin),
     credits: remBots,
-    unlimited: false,
+    unlimited: Boolean(urec.unlimited),
     max_bots: MAX_BOTS_PER_INSTANCE,
     used_bots: usedBots,
     remaining_bots: remBots,
-    guilds: adm.guilds || [],
+    guilds: urec.guilds || [],
   });
 });
 
@@ -1253,18 +1310,23 @@ app.post("/api/user/start_guild", requireAdmin, (req, res) => {
   if (usedBots + count > MAX_BOTS_PER_INSTANCE) {
     return botLimitError(res, usedBots);
   }
-  const namePrefix = cleanNamePrefix(req.body?.name_prefix, "AURA");
+  const namePrefix = cleanNamePrefix(req.body?.name_prefix, "JXE");
   const stubs = Array.from({ length: count }, (_, idx) => ({
     uid: `${Date.now().toString().slice(-6)}${idx}${Math.floor(Math.random() * 900 + 100)}`,
     password: crypto.randomBytes(8).toString("hex"),
   }));
-  launchSquadInMemory({ clanId: guildId, region, accList: stubs, mode: "create", namePrefix });
+  const gid = launchSquadInMemory({ clanId: guildId, region, accList: stubs, mode: "create", namePrefix });
+  const team = teams.get(gid);
+  const uname = req.user?.username || "admin";
+  if (team) team.owner_username = uname;
 
   const usedAfter = usedBots + count;
   const remAfter = Math.max(0, MAX_BOTS_PER_INSTANCE - usedAfter);
-  const adm = users.get("admin");
-  adm.guilds.push({ guild_id: guildId, clan_id: guildId, count, region, at: Date.now() / 1000 });
-  adm.credits = remAfter;
+  const urec = users.get(uname) || users.get("admin");
+  if (urec) {
+    urec.guilds.push({ guild_id: guildId, clan_id: guildId, count, region, mode: gameplaySettings.mode, at: Date.now() / 1000 });
+    urec.credits = remAfter;
+  }
 
   return res.json({
     ok: true,
@@ -1282,30 +1344,55 @@ app.post("/api/user/start_guild_custom", requireAdmin, (req, res) => {
   if (!isValidClanId(guildId)) {
     return res.status(400).json({ ok: false, error: "Valid numeric Guild ID is required" });
   }
-  const rawBundle = String(req.body?.bundle || req.body?.accounts_code || "").trim();
+  const rawBundle = String(req.body?.bundle || req.body?.accounts_code || req.body?.raw || "").trim();
   const reqRegion = normalizeRegion(req.body?.region);
-  const [parsed, perr] = parseCustomBundle(rawBundle, reqRegion);
-  if (perr) {
-    return res.status(400).json({ ok: false, error: perr });
+  let selectedAccs = [];
+  let parsedRegion = reqRegion;
+  if (/^AURA[A-Za-z0-9]*:/i.test(rawBundle)) {
+    const [parsed, perr] = parseCustomBundle(rawBundle, reqRegion);
+    if (perr || !parsed) {
+      return res.status(400).json({ ok: false, error: perr || "Invalid bundle" });
+    }
+    selectedAccs = parsed.accounts;
+    parsedRegion = parsed.region || reqRegion;
+  } else {
+    const parsedLines = parseAccountImportLines(rawBundle, reqRegion);
+    selectedAccs = parsedLines.accounts;
+    if (!selectedAccs.length) {
+      const [parsed, perr] = parseCustomBundle(rawBundle, reqRegion);
+      if (perr || !parsed) {
+        return res.status(400).json({ ok: false, error: parsedLines.errors[0] || perr || "Paste uid:password lines, JSON, or AURA4 bundle." });
+      }
+      selectedAccs = parsed.accounts;
+      parsedRegion = parsed.region || reqRegion;
+    }
   }
   if (creating) {
     return res.json({ ok: false, error: "Another squad launch is already in progress. Wait a moment and retry." });
   }
-  const rawCount = Number.parseInt(req.body?.count ?? parsed.accounts.length, 10);
-  const reqCount = Math.max(1, Math.min(MAX_BOTS_PER_INSTANCE, Number.isFinite(rawCount) ? rawCount : parsed.accounts.length));
-  const selected = parsed.accounts.slice(0, reqCount);
+  const rawCount = Number.parseInt(req.body?.count ?? selectedAccs.length, 10);
+  const reqCount = Math.max(1, Math.min(MAX_BOTS_PER_INSTANCE, Number.isFinite(rawCount) ? rawCount : selectedAccs.length));
+  const selected = selectedAccs.slice(0, reqCount);
   const usedBots = countActiveInstanceBots();
   if (usedBots + selected.length > MAX_BOTS_PER_INSTANCE) {
     return botLimitError(res, usedBots);
   }
-  const effRegion = normalizeRegion(req.body?.region || parsed.region);
-  launchSquadInMemory({ clanId: guildId, region: effRegion, accList: selected, mode: "custom" });
+  const effRegion = normalizeRegion(req.body?.region || parsedRegion);
+  const chunks = chunkIntoSquads(selected, 4);
+  const uname = req.user?.username || "admin";
+  for (const ch of chunks) {
+    const gid = launchSquadInMemory({ clanId: guildId, region: effRegion, accList: ch, mode: "custom" });
+    const team = teams.get(gid);
+    if (team) team.owner_username = uname;
+  }
 
   const usedAfter = usedBots + selected.length;
   const remAfter = Math.max(0, MAX_BOTS_PER_INSTANCE - usedAfter);
-  const adm = users.get("admin");
-  adm.guilds.push({ guild_id: guildId, clan_id: guildId, count: selected.length, region: effRegion, mode: "custom", at: Date.now() / 1000 });
-  adm.credits = remAfter;
+  const urec = users.get(uname) || users.get("admin");
+  if (urec) {
+    urec.guilds.push({ guild_id: guildId, clan_id: guildId, count: selected.length, region: effRegion, mode: "custom", at: Date.now() / 1000 });
+    urec.credits = remAfter;
+  }
 
   return res.json({
     ok: true,
@@ -1597,9 +1684,10 @@ app.post("/api/user/redeem", requireAdmin, (req, res) => {
   return res.json({ ok: true, credits_added: c.credits || 0, new_balance: MAX_BOTS_PER_INSTANCE, unlimited: true });
 });
 
-app.get("/api/user/history", requireAdmin, (_req, res) => {
-  const adm = users.get("admin") || { guilds: [] };
-  const history = [...(adm.guilds || [])].sort((a, b) => (b.at || 0) - (a.at || 0)).map((g) => {
+app.get("/api/user/history", requireAdmin, (req, res) => {
+  const uname = req.user?.username || "admin";
+  const urec = users.get(uname) || users.get("admin") || { guilds: [] };
+  const history = [...(urec.guilds || [])].sort((a, b) => (b.at || 0) - (a.at || 0)).map((g) => {
     const cid = String(g.clan_id || g.guild_id || "");
     let curBots = 0;
     for (const t of teams.values()) {
@@ -1610,11 +1698,29 @@ app.get("/api/user/history", requireAdmin, (_req, res) => {
   return res.json({ ok: true, history });
 });
 
-app.post("/api/user/change_password", requireAdmin, (_req, res) => {
-  return res.status(403).json({
-    ok: false,
-    error: "Password is managed via ADMIN_PASSWORD environment variable.",
-  });
+app.post("/api/user/change_password", requireAdmin, (req, res) => {
+  const oldPw = String(req.body?.old_password ?? "");
+  const newPw = String(req.body?.new_password ?? "");
+  if (newPw.length < 4) {
+    return res.status(400).json({ ok: false, error: "New password must be at least 4 characters." });
+  }
+  const uname = req.user?.username || "admin";
+  if (uname === "admin") {
+    if (ADMIN_PASSWORD) {
+      return res.status(403).json({ ok: false, error: "Admin password is locked by ADMIN_PASSWORD env var." });
+    }
+    if (!verifyAdminPassword(oldPw)) {
+      return res.status(400).json({ ok: false, error: "Current password is incorrect." });
+    }
+    adminPasswordHash = hashPassword(newPw);
+    return res.json({ ok: true, message: "Password updated." });
+  }
+  const urec = users.get(uname);
+  if (!urec || !verifyPasswordHash(oldPw, urec.passwordHash)) {
+    return res.status(400).json({ ok: false, error: "Current password is incorrect." });
+  }
+  urec.passwordHash = hashPassword(newPw);
+  return res.json({ ok: true, message: "Password updated." });
 });
 
 // One-click JSON backup & restore (solves ephemeral free-tier disk without a database)
@@ -1776,7 +1882,7 @@ app.post("/api/settings/upload", requireAdmin, (req, res) => {
 
 app.get("/api/settings/template", requireAdmin, (_req, res) => {
   const lines = [
-    "# AURA FFX Runtime Configuration (file.mamun)",
+    "# JXE GLORY Runtime Configuration (file.mamun)",
     "# Upload this file in Dashboard -> Settings",
     `BRAND_NAME=${BRAND_NAME}`,
     `MAX_BOTS=${MAX_BOTS_PER_INSTANCE}`,

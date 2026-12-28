@@ -5,6 +5,7 @@
 export const GAMEPLAY_DEFAULTS = Object.freeze({
   mode: "cs_rank",
   target_matches: 0,
+  parallel_matches: 1,
   requeue_delay: 3.0,
   match_timeout: 1380,
   auto_accept_friend: true,
@@ -32,6 +33,9 @@ export function normalizeGameplaySettings(input = {}) {
   const parsedTarget = Number.parseInt(String(src.target_matches ?? GAMEPLAY_DEFAULTS.target_matches), 10);
   const target_matches = Number.isFinite(parsedTarget) && parsedTarget > 0 ? Math.min(99999, parsedTarget) : 0;
 
+  const parsedParallel = Number.parseInt(String(src.parallel_matches ?? GAMEPLAY_DEFAULTS.parallel_matches), 10);
+  const parallel_matches = Number.isFinite(parsedParallel) ? Math.max(0, Math.min(10, parsedParallel)) : GAMEPLAY_DEFAULTS.parallel_matches;
+
   const parsedDelay = Number.parseFloat(String(src.requeue_delay ?? GAMEPLAY_DEFAULTS.requeue_delay));
   const requeue_delay = Number.isFinite(parsedDelay) ? Math.max(0, Math.min(120, Math.round(parsedDelay * 10) / 10)) : GAMEPLAY_DEFAULTS.requeue_delay;
 
@@ -43,6 +47,7 @@ export function normalizeGameplaySettings(input = {}) {
   return {
     mode,
     target_matches,
+    parallel_matches,
     requeue_delay,
     match_timeout,
     auto_accept_friend: boolVal("auto_accept_friend"),

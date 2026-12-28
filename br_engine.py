@@ -182,7 +182,7 @@ TEAMS_DIR = os.path.join(CURRENT_DIR, 'teams')
 TOKEN_CACHE_TTL = 21600
 START_MATCH_INTERVAL = 0.015
 NEW_MATCH_DELAY = 3.0
-MAX_CONCURRENT_MATCHES = 0
+MAX_CONCURRENT_MATCHES = 1
 ENABLE_UDP_SHARDING = False if (_IS_TERMUX or _IS_LOW_MEM) else True
 UDP_SHARD_WORKERS = 2 if _IS_CLOUD else min(6, max(2, os.cpu_count() or 4))
 MAX_MATCH_DURATION = 1380
@@ -203,6 +203,7 @@ GAME_MODE_CONFIG = {
 GAMEPLAY_SETTINGS = {
     'mode': 'cs_rank',
     'target_matches': 0,
+    'parallel_matches': 1,
     'matches_running': True,
     'requeue_delay': 3.0,
     'match_timeout': 1380,
@@ -228,17 +229,26 @@ def get_mode_params(mode_key: Optional[str] = None) -> Dict[str, Any]:
     return dict(GAME_MODE_CONFIG.get(k, GAME_MODE_CONFIG['br_ranked']))
 
 def update_gameplay_settings(updates: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    global NEW_MATCH_DELAY, MAX_MATCH_DURATION, _accept_friend_request
+    global NEW_MATCH_DELAY, MAX_MATCH_DURATION, MAX_CONCURRENT_MATCHES, _accept_friend_request
+    mode_changed = False
     if isinstance(updates, dict):
         for k, v in updates.items():
             if k not in GAMEPLAY_SETTINGS:
                 continue
             if k == 'mode':
                 mk = str(v or 'cs_rank').strip().lower()
-                GAMEPLAY_SETTINGS[k] = mk if mk in GAME_MODE_CONFIG else 'cs_rank'
+                new_mk = mk if mk in GAME_MODE_CONFIG else 'cs_rank'
+                if new_mk != GAMEPLAY_SETTINGS.get('mode'):
+                    mode_changed = True
+                GAMEPLAY_SETTINGS[k] = new_mk
             elif k in ('target_matches', 'match_timeout'):
                 try:
                     GAMEPLAY_SETTINGS[k] = max(0, int(v))
+                except Exception:
+                    pass
+            elif k == 'parallel_matches':
+                try:
+                    GAMEPLAY_SETTINGS[k] = max(0, min(10, int(v)))
                 except Exception:
                     pass
             elif k == 'requeue_delay':
@@ -250,7 +260,18 @@ def update_gameplay_settings(updates: Optional[Dict[str, Any]] = None) -> Dict[s
                 GAMEPLAY_SETTINGS[k] = bool(v)
     NEW_MATCH_DELAY = max(0.0, float(GAMEPLAY_SETTINGS.get('requeue_delay', 3.0)))
     MAX_MATCH_DURATION = max(120, int(GAMEPLAY_SETTINGS.get('match_timeout', 1380)))
+    MAX_CONCURRENT_MATCHES = max(0, min(10, int(GAMEPLAY_SETTINGS.get('parallel_matches', 1) or 0)))
     _accept_friend_request = bool(GAMEPLAY_SETTINGS.get('auto_accept_friend', True))
+    if mode_changed and '_team_states' in globals():
+        mk_now = GAMEPLAY_SETTINGS.get('mode', 'cs_rank')
+        for _ts_item in list(_team_states.values()):
+            if isinstance(_ts_item, dict):
+                _ts_item['game_mode'] = mk_now
+    if 'udp_shard_pool' in globals():
+        try:
+            udp_shard_pool.sync_settings(GAMEPLAY_SETTINGS)
+        except Exception:
+            pass
     return dict(GAMEPLAY_SETTINGS)
 ANTI_AFK_MIN_INTERVAL = 1.8
 ANTI_AFK_MAX_INTERVAL = 3.5
@@ -3029,19 +3050,26 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
     prev_pos = list(pos)
     stall_ticks = 0
     tick_counter = 0
+    init_logged = False
+    last_zone_log = 0.0
     while not stop_event.is_set():
         now = time.time()
         dt_ms = max(10.0, (now - last_send) * 1000.0)
         last_send = now
         tick_counter += 1
         cfg = GAMEPLAY_SETTINGS
-        is_cs = (getattr(state, 'game_mode', cfg.get('mode', 'cs_rank')) == 'cs_rank')
+        mk_cur = getattr(state, 'game_mode', cfg.get('mode', 'cs_rank'))
+        is_cs = (mk_cur == 'cs_rank')
         zone_follow = bool(cfg.get('cs_zone_follow', True) if is_cs else cfg.get('br_zone_follow', False))
         use_homer = bool(cfg.get('cs_homer_skill', True) if is_cs else cfg.get('br_homer_skill', True))
         use_obstacle = bool(cfg.get('cs_obstacle_passthrough', True) if is_cs else cfg.get('br_obstacle_passthrough', True))
         use_orbit = bool(cfg.get('cs_enemy_orbit', False) if is_cs else cfg.get('br_enemy_orbit', True))
         use_jump = bool(cfg.get('cs_periodic_jump', False) if is_cs else cfg.get('br_periodic_jump', False))
         use_eject = bool(cfg.get('br_plane_unfollow', True)) and (not is_cs)
+        if not init_logged:
+            init_logged = True
+            mode_lbl = GAME_MODE_CONFIG.get(mk_cur, {}).get('label', str(mk_cur).upper())
+            print_info(f'[MOVE]{label} Active ({mode_lbl}) | Zone={zone_follow} Homer={use_homer} Obst={use_obstacle} Orbit={use_orbit}')
 
         if state.server_update_seq != seen_seq and state.server_pos:
             seen_seq = state.server_update_seq
@@ -3062,11 +3090,13 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
                 res_e = _udp_send(loop, sock, eject_pkt, (ip, port))
                 if res_e is not None:
                     await res_e
+                print_info(f'[MOVE]{label} Plane eject (#402) slot={int(state.slot or 0)}')
             except Exception:
                 pass
 
         # Homer Active Skill (#248) while landed
         if use_homer and px_state == 0 and (now - state.last_homer_at >= 22.0) and (now - state.session_start >= 8.0):
+            first_homer = (state.last_homer_at == 0.0)
             state.last_homer_at = now
             try:
                 homer_body = _sync_uleb_encode(5506) + _sync_uleb_encode(int(state.slot or 0))
@@ -3074,6 +3104,8 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
                 res_h = _udp_send(loop, sock, homer_pkt, (ip, port))
                 if res_h is not None:
                     await res_h
+                if first_homer:
+                    print_info(f'[SKILL]{label} Homer #248 active')
             except Exception:
                 pass
 
@@ -3100,6 +3132,9 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
                 r_off = min(220.0, sz_info[2] * 0.3)
                 target = (sz_info[0] + math.sin(ang) * r_off, pos[1], sz_info[1] + math.cos(ang) * r_off)
                 target_set_at = now
+                if now - last_zone_log >= 25.0:
+                    last_zone_log = now
+                    print_info(f'[ZONE]{label} Moving inside safe zone (r={int(sz_info[2])})')
             elif nearest_enemy and (zone_follow or is_cs):
                 ang_orb = heading + 1.05
                 orbit_r = 260.0
@@ -3173,7 +3208,7 @@ class _MatchUDPProtocol(asyncio.DatagramProtocol):
     def error_received(self, exc):
         self.on_err(exc)
 
-async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, account_id, player_region, client_version, key, iv, match_index, on_match_complete=None, bot_uid=None, sharded_worker=False):
+async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, account_id, player_region, client_version, key, iv, match_index, on_match_complete=None, bot_uid=None, sharded_worker=False, mode_key=None):
     global _LIVE_UDP_GAMES
     _LIVE_UDP_GAMES += 1
     t0 = time.time()
@@ -3187,6 +3222,8 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
     stat_uid = str(bot_uid or account_id)
     move_state = MoveState()
     move_state.owner_uid = uid_str
+    if mode_key:
+        move_state.game_mode = str(mode_key)
     _cv_is_ob56 = str(client_version or '').startswith('1.135')
     move_state.sync_time_cmd = 20000 if _cv_is_ob56 else 2000
     move_state.sync_move_cmd = 20001 if _cv_is_ob56 else 2001
@@ -3586,14 +3623,17 @@ def _udp_shard_process_main(shard_id: int, cmd_q, evt_q):
                     server_ip_port, thunder, sharma, udp_key, match_code,
                     account_id, player_region, client_version, key, iv,
                     match_index, uid_str, stat_uid, global_live
-                ) = payload
+                ) = payload[:14]
+                _mkey_sh = payload[14] if len(payload) > 14 else GAMEPLAY_SETTINGS.get('mode', 'cs_rank')
+                if len(payload) > 15 and isinstance(payload[15], dict):
+                    update_gameplay_settings(payload[15])
                 _GLOBAL_SHARD_LIVE = int(global_live or 0)
                 t = asyncio.create_task(
                     play_game(
                         server_ip_port, thunder, sharma, udp_key, match_code,
                         account_id, player_region, client_version, key, iv,
                         match_index=match_index, on_match_complete=None,
-                        bot_uid=stat_uid, sharded_worker=True,
+                        bot_uid=stat_uid, sharded_worker=True, mode_key=_mkey_sh,
                     )
                 )
                 tasks[job_id] = t
@@ -3602,6 +3642,9 @@ def _udp_shard_process_main(shard_id: int, cmd_q, evt_q):
                 t.add_done_callback(
                     lambda fut, jid=job_id, su=str(stat_uid), us=str(uid_str): _on_job_done(jid, su, us, fut)
                 )
+            elif op == 'SETTINGS':
+                if isinstance(cmd[1], dict):
+                    update_gameplay_settings(cmd[1])
             elif op == 'CANCEL_JOB':
                 t = tasks.get(cmd[1])
                 if t and not t.done():
@@ -3804,6 +3847,17 @@ class _UDPShardCoordinator:
                 except Exception:
                     pass
 
+    def sync_settings(self, cfg: dict):
+        if not self._started or not isinstance(cfg, dict):
+            return
+        snap = dict(cfg)
+        for sh in list(self._shards):
+            if sh['proc'].is_alive():
+                try:
+                    sh['cmd_q'].put(('SETTINGS', snap))
+                except Exception:
+                    pass
+
     def cancel_uid(self, uid_key: str):
         u = str(uid_key)
         if not self._started:
@@ -3851,14 +3905,14 @@ class _UDPShardCoordinator:
         with self._start_lock:
             self._shutdown_unlocked()
 
-    async def run_match(self, server_ip_port, thunder, sharma, udp_key, match_code, account_id, player_region, client_version, key, iv, match_index, on_match_complete=None, bot_uid=None):
+    async def run_match(self, server_ip_port, thunder, sharma, udp_key, match_code, account_id, player_region, client_version, key, iv, match_index, on_match_complete=None, bot_uid=None, mode_key=None):
         global _GLOBAL_SHARD_LIVE
         loop = asyncio.get_running_loop()
         try:
             self.ensure_started(loop)
         except Exception as _shard_err:
             print_warning(f'[SHARD] Fallback to local UDP task ({_shard_err})')
-            return await play_game(server_ip_port, thunder, sharma, udp_key, match_code, account_id, player_region, client_version, key, iv, match_index=match_index, on_match_complete=on_match_complete, bot_uid=bot_uid, sharded_worker=False)
+            return await play_game(server_ip_port, thunder, sharma, udp_key, match_code, account_id, player_region, client_version, key, iv, match_index=match_index, on_match_complete=on_match_complete, bot_uid=bot_uid, sharded_worker=False, mode_key=mode_key)
         uid_str = str(account_id)
         stat_uid = str(bot_uid or account_id)
         shard = min(self._shards, key=lambda s: (s['load'], s['id']))
@@ -3872,6 +3926,8 @@ class _UDPShardCoordinator:
             server_ip_port, thunder, sharma, udp_key, match_code,
             account_id, player_region, client_version, key, iv,
             match_index, uid_str, stat_uid, _GLOBAL_SHARD_LIVE,
+            str(mode_key or GAMEPLAY_SETTINGS.get('mode', 'cs_rank')),
+            dict(GAMEPLAY_SETTINGS),
         )
         completed = False
         try:
@@ -4996,7 +5052,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             async with ts['lock']:
                                 ts['searching'] = True
                                 ts['search_started_at'] = now_s2
-                            print_info(f'[SEARCH] [{_grp_lbl}] Active match ended -> searching next BR Ranked match ({current_search_region}, 4/4 squad)...')
+                            _mcfg_lbl = get_mode_params(ts.get('game_mode')).get('label', 'Match')
+                            print_info(f"[SEARCH] [{_grp_lbl}] Active match ended -> searching next {_mcfg_lbl} match ({current_search_region}, {req_sz}/{req_sz} squad)...")
                         except Exception:
                             pass
                     elif not ts.get('queue_acked') and not ts.get('pk_code') and last_start_sent_at > 0.0:
@@ -5024,7 +5081,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                         _mdev = asyncio.Event()
                                         ts['match_done_event'] = _mdev
                                     _mdev.clear()
-                                print_info(f'[SQUAD] Server returned 051809 (active match {_am_cd} live) -> holding 4/4 squad cleanly & probing until slot opens')
+                                print_info(f'[SQUAD] Server returned 051809 (active match {_am_cd} live) -> holding {req_sz}/{req_sz} squad cleanly & probing until slot opens')
                                 _last_probe = time.time()
                                 while _team_active['flag'] and ts.get('epoch') == my_epoch and not bot_state.is_paused(uid_str):
                                     _mdev_w = ts.get('match_done_event')
@@ -5079,7 +5136,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                     async with ts['lock']:
                                         ts['searching'] = True
                                         ts['search_started_at'] = now_s3
-                                    print_info(f'[SEARCH] [{_grp_lbl}] Slot opened -> searching next BR Ranked match ({current_search_region}, {req_sz}/{req_sz} squad)...')
+                                    _mcfg_lbl2 = get_mode_params(ts.get('game_mode')).get('label', 'Match')
+                                    print_info(f'[SEARCH] [{_grp_lbl}] Slot opened -> searching next {_mcfg_lbl2} match ({current_search_region}, {req_sz}/{req_sz} squad)...')
                                     continue
                                 oid = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
                                 try:
@@ -5090,7 +5148,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                     async with ts['lock']:
                                         ts['searching'] = True
                                         ts['search_started_at'] = now_s3
-                                    print_info(f'[SEARCH] [{_grp_lbl}] Slot ready -> searching next BR Ranked match ({current_search_region}, {req_sz}/{req_sz} squad)...')
+                                    _mcfg_lbl3 = get_mode_params(ts.get('game_mode')).get('label', 'Match')
+                                    print_info(f'[SEARCH] [{_grp_lbl}] Slot ready -> searching next {_mcfg_lbl3} match ({current_search_region}, {req_sz}/{req_sz} squad)...')
                                 except Exception:
                                     pass
                             elif _q_age >= 3.0:
@@ -5210,7 +5269,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
             conn_team_active = {'flag': True}
             _req_bots = _resolve_req_bots(ts)
             _req_sz = _resolve_req_team_size(ts)
-            _use_squad = TEAM_MODE and _req_sz > 1
+            _use_squad = bool(TEAM_MODE)
             try:
                 if bot_state.is_paused(uid_str) or ts.get('search_stopped'):
                     try:
@@ -5670,10 +5729,11 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                     bot_state.increment_match_started()
                                 except Exception:
                                     pass
+                                _mkey_now = str(ts.get('game_mode') or GAMEPLAY_SETTINGS.get('mode', 'cs_rank'))
                                 if ENABLE_UDP_SHARDING:
-                                    new_match = asyncio.create_task(udp_shard_pool.run_match(server_ip_port, thunder, sharma, udp_key, match_code, effective, current_search_region, client_version, current_key, current_iv, match_index=match_index, on_match_complete=trigger_post_match_refresh, bot_uid=uid_str))
+                                    new_match = asyncio.create_task(udp_shard_pool.run_match(server_ip_port, thunder, sharma, udp_key, match_code, effective, current_search_region, client_version, current_key, current_iv, match_index=match_index, on_match_complete=trigger_post_match_refresh, bot_uid=uid_str, mode_key=_mkey_now))
                                 else:
-                                    new_match = asyncio.create_task(play_game(server_ip_port, thunder, sharma, udp_key, match_code, effective, current_search_region, client_version, current_key, current_iv, match_index=match_index, on_match_complete=trigger_post_match_refresh, bot_uid=uid_str))
+                                    new_match = asyncio.create_task(play_game(server_ip_port, thunder, sharma, udp_key, match_code, effective, current_search_region, client_version, current_key, current_iv, match_index=match_index, on_match_complete=trigger_post_match_refresh, bot_uid=uid_str, mode_key=_mkey_now))
                                 def _on_match_task_done(_fut, _ts=ts):
                                     _ts['search_stopped'] = False
                                     _ts['consecutive_search_timeouts'] = 0
@@ -5700,7 +5760,10 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 _mcap = f'{active_now}/{MAX_CONCURRENT_MATCHES}' if MAX_CONCURRENT_MATCHES > 0 else f'{active_now} live'
                                 _tot_live = await _get_total_match_count()
                                 _delay_s = max(0.0, float(NEW_MATCH_DELAY or 0))
-                                _reconn_lbl = f'Next match in {_delay_s:g}s' if _delay_s > 0 else 'Instant reconnect'
+                                if MAX_CONCURRENT_MATCHES > 0 and active_now >= MAX_CONCURRENT_MATCHES:
+                                    _reconn_lbl = f'Holding until match complete (+{_delay_s:g}s delay)'
+                                else:
+                                    _reconn_lbl = f'Next match in {_delay_s:g}s' if _delay_s > 0 else 'Instant reconnect'
                                 print_success(f'[MATCH FOUND] [{_grp_lbl}] {uid_str} ({current_search_region}) -> {server_ip_port} | Bot #{match_index} ({_mcap}) | Live Total: {_tot_live} · {_reconn_lbl}')
                                 async with ts['lock']:
                                     if (ts['peers'].get(uid_str) or {}).get('conn_id') == _conn_id:
@@ -5712,8 +5775,22 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                         await asyncio.wait_for(writer.wait_closed(), timeout=0.6)
                                     except Exception:
                                         pass
+                                if MAX_CONCURRENT_MATCHES > 0 and await _get_match_count(uid_str) >= MAX_CONCURRENT_MATCHES:
+                                    _mdev_wait = ts.get('match_done_event')
+                                    print_info(f'[MATCH] {uid_str}: active ({active_now}/{MAX_CONCURRENT_MATCHES}) -> waiting for match completion')
+                                    while MAX_CONCURRENT_MATCHES > 0 and await _get_match_count(uid_str) >= MAX_CONCURRENT_MATCHES:
+                                        if bot_state.is_paused(uid_str):
+                                            break
+                                        if _mdev_wait is not None:
+                                            _mdev_wait.clear()
+                                            try:
+                                                await asyncio.wait_for(_mdev_wait.wait(), timeout=2.0)
+                                            except asyncio.TimeoutError:
+                                                pass
+                                        else:
+                                            await asyncio.sleep(2.0)
                                 if _delay_s > 0:
-                                    print_info(f'[OFFLINE] {uid_str}: offline {_delay_s:g}s -> reload token -> next parallel match')
+                                    print_info(f'[OFFLINE] {uid_str}: cooldown {_delay_s:g}s -> reload token -> next match')
                                     await asyncio.sleep(_delay_s)
                                 reconnects = 0
                                 reconnect_count_total += 1

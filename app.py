@@ -294,6 +294,7 @@ class BotState:
             "matches": existing.get("matches", 0),
             "matches_played": existing.get("matches", 0),
             "active_matches": existing.get("active_matches", 0),
+            "honor_score": existing.get("honor_score", 100),
             "last_match_time": existing.get("last_match_time", "Ready"),
             "is_paused": (cur_status == "PAUSED"),
             "updated_at": time.time(),
@@ -2524,6 +2525,8 @@ async def api_stats(request):
         "team_size": sum(len(ts["peers"]) for ts in _team_states.values()),
         "max_concurrent_matches": br_engine.MAX_CONCURRENT_MATCHES,
         "clans": clan_summaries,
+        "gameplay": dict(br_engine.GAMEPLAY_SETTINGS),
+        "match_running": bool(br_engine.GAMEPLAY_SETTINGS.get("matches_running", True)),
     }
     return aiohttp.web.Response(
         text=json.dumps(data, default=str, ensure_ascii=False),
@@ -2789,6 +2792,10 @@ async def api_start_guild(request):
     u = users.get(s["username"])
     if not u or u.get("credits", 0) < count:
         return aiohttp.web.json_response({"ok": False, "error": f"Insufficient credits (Need {count}, Have {u.get('credits', 0)})"})
+    name_prefix = str(body.get("name_prefix") or "JXE").strip() or "JXE"
+    mode_req = str(body.get("mode") or "").strip().lower()
+    if mode_req in br_engine.GAME_MODE_CONFIG:
+        br_engine.update_gameplay_settings({"mode": mode_req})
     u["credits"] -= count
     u.setdefault("guilds", []).append({
         "guild_id": guild_id,
@@ -2798,7 +2805,7 @@ async def api_start_guild(request):
         "at": time.time()
     })
     save_users(users)
-    asyncio.create_task(create_four_accounts(region, guild_id, count, "JXE", owner_username=s["username"]))
+    asyncio.create_task(create_four_accounts(region, guild_id, count, name_prefix, owner_username=s["username"]))
     return aiohttp.web.json_response({"ok": True, "credits_left": u["credits"]})
 
 
@@ -2882,6 +2889,7 @@ async def api_teams(request):
                 "gained_exp": gx,
                 "clan_glory": mg,
                 "gained_glory": mg_gain,
+                "honor_score": int(live.get("honor_score", 100) if live.get("honor_score") is not None else 100),
                 "in_guild": in_guild,
                 "last_match_time": live.get("last_match_time") or "Ready",
             })
@@ -2919,6 +2927,7 @@ async def api_teams(request):
         squad_gid = str(t.get("group_id") or cid or "default")
         matched_cnt = sum(1 for b in bots_live if b.get("in_guild"))
         t_copy["group_id"] = squad_gid
+        t_copy["game_mode"] = str(t.get("game_mode") or br_engine.GAMEPLAY_SETTINGS.get("mode", "cs_rank"))
         t_copy["clan_name"] = c_summary["clan_name"]
         t_copy["clan_info"] = c_summary
         t_copy["group_glory"] = group_member_glory
@@ -3856,7 +3865,7 @@ def create_web_app() -> aiohttp.web.Application:
     app = aiohttp.web.Application()
 
     # Route mappings
-    app.router.add_get("/", serve_dashboard)
+    app.router.add_get("/", serve_login)
     app.router.add_get("/login", serve_login)
     app.router.add_get("/dashboard", serve_dashboard)
     app.router.add_get("/index", serve_index)

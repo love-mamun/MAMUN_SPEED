@@ -27,7 +27,8 @@ import jxe_tools
 GAMEPLAY_DEFAULTS = {
     "mode": "cs_rank",
     "target_matches": 0,
-    "matches_running": False,
+    "parallel_matches": 1,
+    "matches_running": True,
     "requeue_delay": 3.0,
     "match_timeout": 1380,
     "auto_accept_friend": True,
@@ -47,7 +48,7 @@ GAMEPLAY_DEFAULTS = {
 
 _DELETED_TEAM_STACK: List[Dict[str, Any]] = []
 _MAMUN_SETTINGS: Dict[str, Any] = {
-    "brand_name": "AURA FFX",
+    "brand_name": "JXE GLORY",
     "max_bots": 32,
     "keep_alive_url": "",
     "keep_alive_interval_min": 5,
@@ -254,7 +255,7 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
             bot_state.log("[MATCH] Match automation STOPPED", "info")
         return aiohttp.web.json_response({
             "ok": True,
-            "running": bool(br_engine.GAMEPLAY_SETTINGS.get("matches_running", False)),
+            "running": bool(br_engine.GAMEPLAY_SETTINGS.get("matches_running", True)),
             "mode": br_engine.GAMEPLAY_SETTINGS.get("mode", "cs_rank"),
             "target_matches": int(br_engine.GAMEPLAY_SETTINGS.get("target_matches", 0) or 0),
             "completed_matches": int(getattr(bot_state, "total_matches", 0) or 0),
@@ -535,6 +536,33 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
             updated += 1
         return aiohttp.web.json_response({"ok": True, "mode": mode, "updated_squads": updated})
 
+    async def api_start_guild_custom(request: aiohttp.web.Request):
+        body = await request.json()
+        raw_text = str(body.get("bundle") or body.get("accounts_code") or body.get("raw") or "").strip()
+        region = str(body.get("region") or "BD").upper()
+        clan_id = str(body.get("clan_id") or body.get("guild_id") or "0000000000").strip()
+        mode = str(body.get("mode") or br_engine.GAMEPLAY_SETTINGS.get("mode") or "cs_rank")
+        try:
+            accs = _decode_bundle_payload(raw_text, region)
+        except Exception as e:
+            return aiohttp.web.json_response({"ok": False, "error": str(e)}, status=400)
+        if not accs:
+            return aiohttp.web.json_response({"ok": False, "error": "No valid accounts found"}, status=400)
+        cnt_lim = max(1, min(len(accs), int(body.get("count") or len(accs))))
+        selected = accs[:cnt_lim]
+        created_groups = []
+        for idx in range(0, len(selected), 4):
+            chunk = selected[idx:idx + 4]
+            gid = f"{clan_id}_{int(time.time() * 100) % 100000}_{idx // 4 + 1}"
+            _spawn_team_accounts(chunk, chunk[0].get("region") or region, clan_id, gid, mode)
+            created_groups.append(gid)
+        return aiohttp.web.json_response({
+            "ok": True,
+            "count": len(selected),
+            "region": region,
+            "squads": created_groups,
+        })
+
     routes = [
         ("GET", "/api/gameplay/settings", api_gameplay_settings),
         ("POST", "/api/gameplay/settings", api_gameplay_settings),
@@ -542,6 +570,7 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
         ("POST", "/api/match/control", api_match_control),
         ("POST", "/api/guest/generate", api_guest_generate),
         ("POST", "/api/accounts/import", api_accounts_import),
+        ("POST", "/api/user/start_guild_custom", api_start_guild_custom),
         ("POST", "/api/accounts/refresh_honor", api_accounts_refresh_honor),
         ("POST", "/api/accounts/check_status", api_accounts_check_status),
         ("POST", "/api/accounts/delete_low_honor", api_accounts_delete_low_honor),

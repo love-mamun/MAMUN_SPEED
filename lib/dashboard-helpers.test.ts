@@ -14,12 +14,14 @@ test("normalizeGameplaySettings clamps bounds and applies defaults", () => {
   const s = normalizeGameplaySettings({
     mode: "invalid_mode",
     target_matches: -5,
+    parallel_matches: 99,
     requeue_delay: 500,
     match_timeout: 10,
     cs_enemy_orbit: true,
   });
   assert.equal(s.mode, GAMEPLAY_DEFAULTS.mode);
   assert.equal(s.target_matches, 0);
+  assert.equal(s.parallel_matches, 10);
   assert.equal(s.requeue_delay, 120);
   assert.equal(s.match_timeout, 120);
   assert.equal(s.cs_enemy_orbit, true);
