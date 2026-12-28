@@ -2960,6 +2960,8 @@ class MoveState:
         self.last_skill_sync_at = 0.0
         self.last_skill_fail = ''
         self._last_skill_fail_log = ''
+        self.slot_src = ''
+        self.own_diag_logged = 0
         self.plane_ejected = False
         self.rudp_out_seq = 1
 
@@ -3141,7 +3143,7 @@ class MoveState:
             return False
         return True
 
-    def _apply_entity_state(self, entity_slot: int, x: float, y: float, z: float, vel_y: float = 0.0, physx_state: Optional[int] = None):
+    def _apply_entity_state(self, entity_slot: int, x: float, y: float, z: float, vel_y: float = 0.0, physx_state: Optional[int] = None, src: str = ''):
         if not self._valid_world_pos(x, y, z):
             return
         if self.slot_confirmed and self.slot is not None and entity_slot != self.slot:
@@ -3149,6 +3151,7 @@ class MoveState:
             return
         if x == 0.0 and y == 0.0 and z == 0.0 and self.server_pos_confirmed:
             return
+        was_confirmed = self.slot_confirmed
         self.last_parse_at = time.monotonic()
         self.slot = int(entity_slot)
         self.slot_confirmed = True
@@ -3158,11 +3161,17 @@ class MoveState:
         if physx_state is not None:
             self.server_physx_state = physx_state
         self.server_update_seq += 1
+        if not was_confirmed:
+            self.slot_src = src
+            print_info(f'[OWN-STATE] Confirmed slot={self.slot} pos=({int(x)},{int(y)},{int(z)}) px={self.server_physx_state} src={src}')
 
     def _on_own_state(self, content, cmd: int = 20001, flags: int = 0):
         if not content or len(content) < 8:
             return
         buf = self._maybe_decompress_udp(bytes(content))
+        if (not self.slot_confirmed) and self.own_diag_logged < 2 and cmd in (20001, 20038, 144):
+            self.own_diag_logged += 1
+            print_info(f'[OWN-DIAG] cmd={cmd} flags={flags} len={len(buf)} mod8={len(buf) % 8} hex={buf[:24].hex()}')
         cand_offsets = [0, 4, 2, 1, 8]
         idx_0002 = buf.find(b'\x00\x02', 0, min(len(buf), 24))
         if idx_0002 > 0 and idx_0002 not in cand_offsets:
@@ -3182,7 +3191,7 @@ class MoveState:
                     x, y, z = zigzag_decode(v[3]), zigzag_decode(v[4]), zigzag_decode(v[5])
                     vel_y = zigzag_decode(v[12]) if len(v) > 12 else 0
                     px = v[14] if len(v) > 14 else self.server_physx_state
-                    self._apply_entity_state(v[2], float(x), float(y), float(z), vel_y=float(vel_y), physx_state=px)
+                    self._apply_entity_state(v[2], float(x), float(y), float(z), vel_y=float(vel_y), physx_state=px, src=f'A:cmd={cmd}:f={flags}:off={off}')
                     return
             # Pattern B: OB56 compact (5 << 24) | slot varints (same wire layout built by _sync_build_player_state_sync_2001)
             try:
@@ -3196,9 +3205,9 @@ class MoveState:
                 vel_y = zigzag_decode(v[11]) if len(v) > 11 else 0
                 px = v[13] if len(v) > 13 else self.server_physx_state
                 if self._valid_world_pos(float(x), float(y), float(z)):
-                    self._apply_entity_state(eslot, float(x), float(y), float(z), vel_y=float(vel_y), physx_state=px)
+                    self._apply_entity_state(eslot, float(x), float(y), float(z), vel_y=float(vel_y), physx_state=px, src=f'B:cmd={cmd}:f={flags}:off={off}')
                     return
-        # Pattern C: Protobuf-wrapped OB56 own/state frame (e.g., 20012 / 20014 / 20038)
+        # Pattern C: Protobuf-wrapped OB56 own/state frame (require explicit slot field & realistic non-subnormal float coords)
         for off in (0, 4, 2, 1):
             if off >= len(buf) - 6:
                 continue
@@ -3213,15 +3222,15 @@ class MoveState:
                 elif wt == 2 and isinstance(val, (bytes, bytearray)) and len(val) in (12, 16):
                     try:
                         unp = struct.unpack_from('<fff', val, 0)
-                        if self._valid_world_pos(*unp):
+                        if self._valid_world_pos(*unp) and all(x == 0.0 or 1e-2 <= abs(x) <= 20000.0 for x in unp) and (abs(unp[0]) >= 1.0 or abs(unp[2]) >= 1.0):
                             floats_p = list(unp)
                             break
                     except Exception:
                         pass
-            if len(floats_p) == 3:
-                self._apply_entity_state(eslot if eslot is not None else (self.slot or 0), float(floats_p[0]), float(floats_p[1]), float(floats_p[2]))
+            if eslot is not None and len(floats_p) == 3:
+                self._apply_entity_state(eslot, float(floats_p[0]), float(floats_p[1]), float(floats_p[2]), src=f'C:cmd={cmd}:f={flags}:off={off}')
                 return
-        self.last_2001_head = f'unparseable cmd={cmd} {buf[:12].hex()}'
+        self.last_2001_head = f'unparseable cmd={cmd} f={flags} len={len(buf)} {buf[:24].hex()}'
 
 def _sync_build_rudp_cmd(key_bytes, mask, cmd_id: int, body: bytes = b'', ack_order=None, order_id=None, reliable: bool = False):
     k = key_bytes[0]
@@ -5095,6 +5104,28 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, curre
                 _tcev2.set()
             if prev_tc != tc or DEBUG_TEAM_PACKETS:
                 print_success(f'[TEAM-IN {uid_str}]  Team Code: {tc}')
+        _cur_tc_key = tc or ts.get('team_code') or 'init'
+        if _sub_cmd in (1, 3, 6) and ts.get('mode_rx_logged_tc') != _cur_tc_key:
+            ts['mode_rx_logged_tc'] = _cur_tc_key
+            _rx_ints = {}
+            for _src_name, _src_d in (('root', dec), ('sub', target_dict)):
+                if not isinstance(_src_d, dict) or (_src_name == 'sub' and _src_d is dec):
+                    continue
+                _vals = {}
+                for _fk, _fv in _src_d.items():
+                    _raw = _fv.get('data') if isinstance(_fv, dict) and 'data' in _fv else _fv
+                    if isinstance(_raw, bool):
+                        continue
+                    if isinstance(_raw, int) and 0 <= _raw <= 500:
+                        _vals[str(_fk)] = _raw
+                    elif isinstance(_raw, str) and _raw.isdigit() and 0 <= int(_raw) <= 500:
+                        _vals[str(_fk)] = int(_raw)
+                    elif isinstance(_raw, (bytes, bytearray)) and len(_raw) <= 10:
+                        _vals[str(_fk)] = f'0x{_raw.hex()}'
+                if _vals:
+                    _rx_ints[_src_name] = _vals
+            if _rx_ints:
+                print_info(f'[TEAM-MODE-RX] sub={_sub_cmd} req_mode={ts.get("game_mode")} tc={_cur_tc_key} fields={_rx_ints}')
         own_acc = str(current_account_data.get('account_id')) if current_account_data else None
         async with ts['lock']:
             known_peers = set(ts.get('peers', {}).keys()) | set(ts.get('known_uids', set()))
