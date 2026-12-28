@@ -450,6 +450,24 @@ class EngineFixesTests(unittest.TestCase):
         ciphertext = AES.new(br_engine.AES_KEY, AES.MODE_CBC, br_engine.AES_IV).encrypt(pad(enc_pb, AES.block_size))
         self.assertEqual(br_engine._extract_credit_score_from_pb(ciphertext), 88)
 
+    def test_queue_retry_backoff_and_reset(self):
+        self.assertEqual(br_engine.compute_queue_retry_delay(24, 1, base=3.0, max_delay=30.0), 3.0)
+        self.assertEqual(br_engine.compute_queue_retry_delay(24, 2, base=3.0, max_delay=30.0), 6.0)
+        self.assertEqual(br_engine.compute_queue_retry_delay(24, 3, base=3.0, max_delay=30.0), 12.0)
+        self.assertEqual(br_engine.compute_queue_retry_delay(24, 4, base=3.0, max_delay=30.0), 24.0)
+        self.assertEqual(br_engine.compute_queue_retry_delay(24, 5, base=3.0, max_delay=30.0), 30.0)
+        self.assertEqual(br_engine.compute_queue_retry_delay(24, 20, base=3.0, max_delay=30.0), 30.0)
+
+        gid = "test_backoff_reset_grp"
+        ts = br_engine._get_team_state(gid)
+        ts["game_mode"] = "lone_wolf"
+        ts["queue_err_backoff_count"] = 7
+        br_engine.set_group_game_mode(gid, "br_classic_squad")
+        self.assertEqual(ts["queue_err_backoff_count"], 0)
+        ts["queue_err_backoff_count"] = 5
+        br_engine.reset_team_search_state(gid)
+        self.assertEqual(ts["queue_err_backoff_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

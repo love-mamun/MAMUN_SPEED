@@ -816,7 +816,7 @@ async def _get_total_match_count():
         return sum(_match_counters.values())
 
 def _new_team_state():
-    return {'peers': {}, 'known_uids': set(), 'expected_bots': None, 'game_mode': GAMEPLAY_SETTINGS.get('mode', 'br_ranked'), 'mode_dirty': False, 'fixed_leader': None, 'leader_uid': None, 'team_code': None, 'team_creating': False, 'invites_sent': False, 'pk_code': None, 'searching': False, 'search_started_at': None, 'queue_acked': False, 'queue_cooldown_at': 0.0, 'last_cooldown_rx_at': 0.0, 'queue_cooldown_seen': False, 'queue_ack_event': None, 'queue_err_code': None, 'queue_err_at': 0.0, 'queue_err_event': None, 'queue_err_retries': 0, 'classic_solo_fallback': False, 'server_in_match_hold': False, 'match_done_event': asyncio.Event(), 'resent_sm_epoch': -1, 'ready_seq': 0, 'ready_seq_event': None, 'epoch': 0, 'consecutive_search_timeouts': 0, 'search_refresh_cycles': 0, 'search_stopped': False, 'last_timeout_epoch': -1, 'members': set(), 'confirmed_members': set(), 'ready_members': set(), 'last_accept': {}, 'ready_event': None, 'confirmed_event': None, 'all_ready_event': None, 'team_code_event': None, 'create_failed_event': None, 'peers_event': asyncio.Event(), 'members_lock': asyncio.Lock(), 'lock': asyncio.Lock()}
+    return {'peers': {}, 'known_uids': set(), 'expected_bots': None, 'game_mode': GAMEPLAY_SETTINGS.get('mode', 'br_ranked'), 'mode_dirty': False, 'fixed_leader': None, 'leader_uid': None, 'team_code': None, 'team_creating': False, 'invites_sent': False, 'pk_code': None, 'searching': False, 'search_started_at': None, 'queue_acked': False, 'queue_cooldown_at': 0.0, 'last_cooldown_rx_at': 0.0, 'queue_cooldown_seen': False, 'queue_ack_event': None, 'queue_err_code': None, 'queue_err_at': 0.0, 'queue_err_event': None, 'queue_err_retries': 0, 'queue_err_backoff_count': 0, 'classic_solo_fallback': False, 'server_in_match_hold': False, 'match_done_event': asyncio.Event(), 'resent_sm_epoch': -1, 'ready_seq': 0, 'ready_seq_event': None, 'epoch': 0, 'consecutive_search_timeouts': 0, 'search_refresh_cycles': 0, 'search_stopped': False, 'last_timeout_epoch': -1, 'members': set(), 'confirmed_members': set(), 'ready_members': set(), 'last_accept': {}, 'ready_event': None, 'confirmed_event': None, 'all_ready_event': None, 'team_code_event': None, 'create_failed_event': None, 'peers_event': asyncio.Event(), 'members_lock': asyncio.Lock(), 'lock': asyncio.Lock()}
 
 def _resolve_req_bots(ts: Optional[dict] = None) -> int:
     eb = ts.get('expected_bots') if isinstance(ts, dict) else None
@@ -848,9 +848,17 @@ def set_group_game_mode(group_id: Optional[str], mode_key: str):
             ts['classic_solo_fallback'] = False
             ts['queue_err_code'] = None
             ts['queue_err_retries'] = 0
+            ts['queue_err_backoff_count'] = 0
             ts['consecutive_search_timeouts'] = 0
         ts['game_mode'] = mk
     return ts.get('game_mode', 'br_ranked')
+
+def compute_queue_retry_delay(err_code=None, retries: int = 1, base: float = 3.0, max_delay: float = 30.0) -> float:
+    """Compute bounded exponential backoff (seconds) for rejected match queue requests."""
+    n = max(1, int(retries or 1))
+    b = max(1.0, float(base or 3.0))
+    cap = max(b, float(max_delay or 30.0))
+    return min(cap, b * (2 ** min(n - 1, 5)))
 
 def reset_team_search_state(group_id: Optional[str]=None):
     ts = _get_team_state(group_id)
@@ -863,6 +871,7 @@ def reset_team_search_state(group_id: Optional[str]=None):
     ts['queue_cooldown_seen'] = False
     ts['queue_err_code'] = None
     ts['queue_err_retries'] = 0
+    ts['queue_err_backoff_count'] = 0
     ts['server_in_match_hold'] = False
     return ts
 
@@ -5609,13 +5618,21 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         _qerr = ts.get('queue_err_code')
                         if _qerr in (24, 57):
                             _qerr_n = int(ts.get('queue_err_retries', 0)) + 1
+                            _qerr_bc = int(ts.get('queue_err_backoff_count', 0)) + 1
                             _mkey_err = str(ts.get('game_mode') or GAMEPLAY_SETTINGS.get('mode', 'br_ranked')).strip().lower()
+                            _acc_honor = (bot_state.accounts.get(uid_str) or {}).get('honor_score')
+                            _honor_hint = f' (honor={_acc_honor} < 60 restricts queues)' if isinstance(_acc_honor, (int, float)) and _acc_honor < 60 else ''
+                            _retry_wait = compute_queue_retry_delay(_qerr, _qerr_bc, base=4.0, max_delay=30.0)
                             async with ts['lock']:
                                 ts['queue_err_code'] = None
                                 ts['queue_err_retries'] = _qerr_n
+                                ts['queue_err_backoff_count'] = _qerr_bc
                             oid_e = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
                             if _qerr_n == 1:
-                                print_warning(f'[SQUAD] Queue rejected (0518{_qerr:02x}) for {_mkey_err} -> retrying ready + start')
+                                print_warning(f'[SQUAD] Queue rejected (0518{_qerr:02x}) for {_mkey_err}{_honor_hint} -> retrying in {int(min(_retry_wait, 4.0))}s')
+                                await asyncio.sleep(min(_retry_wait, 4.0))
+                                if ts.get('mode_dirty') or ts.get('search_stopped') or int(ts.get('epoch', 0)) != my_epoch:
+                                    continue
                                 try:
                                     await _sync_reready_and_start(oid_e)
                                 except Exception:
@@ -5630,20 +5647,27 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                         pass
                                 last_start_sent_at = time.time()
                                 continue
-                            elif _mkey_err == 'br_classic_squad' or req_sz == 1:
+                            elif _mkey_err == 'br_classic_squad':
                                 async with ts['lock']:
                                     ts['classic_solo_fallback'] = True
                                     ts['queue_err_retries'] = 0
+                                print_warning(f'[SQUAD] BR Classic rejected (0518{_qerr:02x}){_honor_hint} -> backing off {int(_retry_wait)}s before direct 03xx queue')
+                                await asyncio.sleep(_retry_wait)
                                 await _trigger_squad_restart(ts, f'Squad {_mkey_err} rejected (0518{_qerr:02x}) -> switching to direct 03xx queue', rotate_leader=False)
                                 break
                             else:
                                 if _mkey_err == 'cs_rank':
-                                    print_warning(f'[MODE] CS Rank rejected (0518{_qerr:02x}) — Garena CS Rank requires Lv.8+ & honor>=90; rotating leader & rebuilding squad')
+                                    print_warning(f'[MODE] CS Rank rejected (0518{_qerr:02x}){_honor_hint} — requires Lv.8+ & honor>=90; retrying in {int(_retry_wait)}s')
+                                elif _mkey_err == 'lone_wolf':
+                                    print_warning(f'[MODE] Lone Wolf rejected (0518{_qerr:02x}){_honor_hint} — retrying in {int(_retry_wait)}s')
                                 else:
-                                    print_warning(f'[SQUAD] Mode {_mkey_err} rejected (0518{_qerr:02x}) -> rebuilding squad')
+                                    print_warning(f'[SQUAD] Mode {_mkey_err} rejected (0518{_qerr:02x}){_honor_hint} -> retrying in {int(_retry_wait)}s')
                                 async with ts['lock']:
                                     ts['queue_err_retries'] = 0
-                                await _trigger_squad_restart(ts, f'Queue rejected (0518{_qerr:02x}) -> rebuilding team', rotate_leader=True)
+                                await asyncio.sleep(_retry_wait)
+                                if ts.get('mode_dirty') or ts.get('search_stopped') or int(ts.get('epoch', 0)) != my_epoch:
+                                    continue
+                                await _trigger_squad_restart(ts, f'Queue rejected (0518{_qerr:02x}) -> rebuilding team', rotate_leader=(req_sz > 1))
                                 break
                         _cd_at = float(ts.get('queue_cooldown_at', 0.0) or 0.0)
                         _q_age = time.time() - last_start_sent_at
@@ -6008,6 +6032,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     await start_game_battle_royale(current_search_region, client_version, writer, current_key, current_iv, mode=_mcfg_solo['mode'], match_mode=_mcfg_solo['match_mode'], map_id=_mcfg_solo['map_id'])
                     _search_started_at['t'] = asyncio.get_running_loop().time()
                     print_info(f"[SEARCH] Solo {_mcfg_solo.get('label', 'BR Ranked')} searching ({current_search_region})...")
+                _solo_q_retries = 0
                 recv_buf = bytearray()
 
                 async def _read_next_frame():
@@ -6237,6 +6262,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             if _use_squad:
                                 if isinstance(_d03, dict) and ('4' in _d03 or '5' in _d03 or _f3_ok):
                                     ts['queue_acked'] = True
+                                    ts['queue_err_backoff_count'] = 0
                                     ts['queue_cooldown_at'] = 0.0
                                     ts['queue_cooldown_seen'] = False
                                     _qaev = ts.get('queue_ack_event')
@@ -6247,9 +6273,27 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                     ts['queue_cooldown_at'] = _now_qcd2
                                     ts['last_cooldown_rx_at'] = _now_qcd2
                                     ts['queue_cooldown_seen'] = True
+                            elif _f3_ok or _f4 is not None:
+                                if _solo_q_retries > 0:
+                                    print_info(f'[BR] Solo queue accepted (f3={_f3}, f4={_f4})')
+                                _solo_q_retries = 0
                             elif _f3 is not None and not _f3_ok and _f4 is None:
-                                await asyncio.sleep(0.8)
-                                if writer and (not writer.is_closing()):
+                                _solo_q_retries += 1
+                                _s_wait = compute_queue_retry_delay(_f3, _solo_q_retries, base=3.0, max_delay=30.0)
+                                _s_honor = (bot_state.accounts.get(uid_str) or {}).get('honor_score')
+                                _s_hh = f' honor={_s_honor}' if _s_honor is not None else ''
+                                if _solo_q_retries <= 3 or _solo_q_retries % 5 == 0:
+                                    print_warning(f'[BR] Solo queue rejected (0300 f3={_f3}{_s_hh}) -> retry #{_solo_q_retries} in {int(_s_wait)}s')
+                                _slept = 0.0
+                                while _slept < _s_wait:
+                                    if ts.get('search_stopped') or bot_state.is_paused(uid_str):
+                                        break
+                                    _cur_m_chk = str(ts.get('game_mode') or GAMEPLAY_SETTINGS.get('mode', 'br_ranked')).strip().lower()
+                                    if _cur_m_chk != _mkey_init:
+                                        break
+                                    await asyncio.sleep(min(0.5, _s_wait - _slept))
+                                    _slept += 0.5
+                                if _slept >= _s_wait and writer and (not writer.is_closing()) and (not ts.get('search_stopped')) and (not bot_state.is_paused(uid_str)):
                                     _mcfg_solo2 = get_mode_params(_mkey_init)
                                     await start_game_battle_royale(current_search_region, client_version, writer, current_key, current_iv, mode=_mcfg_solo2['mode'], match_mode=_mcfg_solo2['match_mode'], map_id=_mcfg_solo2['map_id'])
                                     _search_started_at['t'] = asyncio.get_running_loop().time()
