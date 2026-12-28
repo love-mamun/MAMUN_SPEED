@@ -872,6 +872,8 @@ def reset_team_search_state(group_id: Optional[str]=None):
     ts['queue_err_code'] = None
     ts['queue_err_retries'] = 0
     ts['queue_err_backoff_count'] = 0
+    ts['classic_solo_fallback'] = False
+    ts['last_rx_err'] = ''
     ts['server_in_match_hold'] = False
     return ts
 
@@ -6305,11 +6307,24 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 _solo_q_retries = 0
                             elif _f3 is not None and not _f3_ok and _f4 is None:
                                 _solo_q_retries += 1
-                                _s_wait = compute_queue_retry_delay(_f3, _solo_q_retries, base=3.0, max_delay=30.0)
+                                _f3_int = int(_f3) if str(_f3).isdigit() else -1
+                                _s_wait = compute_queue_retry_delay(_f3, _solo_q_retries, base=(15.0 if _f3_int == 10 else 3.0), max_delay=30.0)
                                 _s_honor = (bot_state.accounts.get(uid_str) or {}).get('honor_score')
                                 _s_hh = f' honor={_s_honor}' if _s_honor is not None else ''
+                                _f3_note = ''
+                                if _f3_int == 10:
+                                    _f3_note = ' [server blocked/mode or honor restricted]'
+                                elif _f3_int == 1:
+                                    _f3_note = ' [already in queue/cooldown]'
                                 if _solo_q_retries <= 3 or _solo_q_retries % 5 == 0:
-                                    print_warning(f'[BR] Solo queue rejected (0300 f3={_f3}{_s_hh}) -> retry #{_solo_q_retries} in {int(_s_wait)}s')
+                                    print_warning(f'[BR] Solo queue rejected (0300 f3={_f3}{_s_hh}){_f3_note} -> retry #{_solo_q_retries} in {int(_s_wait)}s')
+                                _exit_solo = False
+                                if _f3_int == 10 and _solo_q_retries >= 2 and _mkey_init == 'br_classic_squad' and _req_bots > 1 and ts.get('classic_solo_fallback'):
+                                    async with ts['lock']:
+                                        ts['classic_solo_fallback'] = False
+                                        ts['last_rx_err'] = '03:10'
+                                    print_warning(f'[BR] Direct solo BR Classic rejected (f3=10 x2) -> exiting solo fallback for {_req_bots}-bot squad')
+                                    _exit_solo = True
                                 _slept = 0.0
                                 while _slept < _s_wait:
                                     if ts.get('search_stopped') or bot_state.is_paused(uid_str):
@@ -6319,10 +6334,14 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                         break
                                     await asyncio.sleep(min(0.5, _s_wait - _slept))
                                     _slept += 0.5
+                                if _exit_solo:
+                                    raise ConnectionError('Exit solo fallback -> rebuild squad')
                                 if _slept >= _s_wait and writer and (not writer.is_closing()) and (not ts.get('search_stopped')) and (not bot_state.is_paused(uid_str)):
                                     _mcfg_solo2 = get_mode_params(_mkey_init)
                                     await start_game_battle_royale(current_search_region, client_version, writer, current_key, current_iv, mode=_mcfg_solo2['mode'], match_mode=_mcfg_solo2['match_mode'], map_id=_mcfg_solo2['map_id'])
                                     _search_started_at['t'] = asyncio.get_running_loop().time()
+                        except ConnectionError:
+                            raise
                         except Exception:
                             pass
                         continue

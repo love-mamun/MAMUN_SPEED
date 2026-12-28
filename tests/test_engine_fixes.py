@@ -465,8 +465,12 @@ class EngineFixesTests(unittest.TestCase):
         br_engine.set_group_game_mode(gid, "br_classic_squad")
         self.assertEqual(ts["queue_err_backoff_count"], 0)
         ts["queue_err_backoff_count"] = 5
+        ts["classic_solo_fallback"] = True
+        ts["last_rx_err"] = "03:10"
         br_engine.reset_team_search_state(gid)
         self.assertEqual(ts["queue_err_backoff_count"], 0)
+        self.assertFalse(ts["classic_solo_fallback"])
+        self.assertEqual(ts["last_rx_err"], "")
 
     def test_leader_rotation_prefers_healthy_account(self):
         async def _run():
