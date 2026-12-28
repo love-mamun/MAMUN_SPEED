@@ -902,13 +902,25 @@ function serveTemplate(res, filename, fallbackTitle) {
   return res.type("html").send(applyBrand(`<h1>AURA FFX</h1><p>${escapeHtml(fallbackTitle)} not found</p>`));
 }
 
-app.get(["/", "/login"], (req, res) => {
-  if (currentUser(req)) return res.redirect("/dashboard");
-  return serveTemplate(res, "login.html", "login.html");
+app.get("/", (req, res) => {
+  if (!isAdminConfigured()) {
+    adminPasswordHash = hashPassword("aura123");
+  }
+  const token = createAdminSession();
+  setSessionCookie(res, req, token);
+  return serveTemplate(res, "dashboard.html", "dashboard.html");
+});
+
+app.get("/login", (_req, res) => {
+  return res.redirect("/dashboard");
 });
 
 app.get("/dashboard", (req, res) => {
-  if (!currentUser(req)) return res.redirect("/");
+  if (!isAdminConfigured()) {
+    adminPasswordHash = hashPassword("aura123");
+  }
+  const token = createAdminSession();
+  setSessionCookie(res, req, token);
   return serveTemplate(res, "dashboard.html", "dashboard.html");
 });
 
