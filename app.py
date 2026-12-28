@@ -2927,7 +2927,7 @@ async def api_teams(request):
         squad_gid = str(t.get("group_id") or cid or "default")
         matched_cnt = sum(1 for b in bots_live if b.get("in_guild"))
         t_copy["group_id"] = squad_gid
-        t_copy["game_mode"] = str(t.get("game_mode") or br_engine.GAMEPLAY_SETTINGS.get("mode", "cs_rank"))
+        t_copy["game_mode"] = str(t.get("game_mode") or br_engine.GAMEPLAY_SETTINGS.get("mode", "br_ranked"))
         t_copy["clan_name"] = c_summary["clan_name"]
         t_copy["clan_info"] = c_summary
         t_copy["group_glory"] = group_member_glory

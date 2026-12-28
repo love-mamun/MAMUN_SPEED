@@ -18,6 +18,9 @@ import json
 import os
 import re
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Any, Dict, List
 
 import aiohttp.web
@@ -25,7 +28,7 @@ import br_engine
 import jxe_tools
 
 GAMEPLAY_DEFAULTS = {
-    "mode": "cs_rank",
+    "mode": "br_ranked",
     "target_matches": 0,
     "parallel_matches": 1,
     "matches_running": True,
@@ -40,20 +43,107 @@ GAMEPLAY_DEFAULTS = {
     "cs_periodic_jump": False,
     "br_plane_unfollow": True,
     "br_obstacle_passthrough": True,
-    "br_zone_follow": False,
+    "br_zone_follow": True,
     "br_homer_skill": True,
     "br_enemy_orbit": True,
     "br_periodic_jump": False,
 }
 
 _DELETED_TEAM_STACK: List[Dict[str, Any]] = []
+_ENV_KEEP_ALIVE = (
+    os.environ.get("KEEP_ALIVE_URL")
+    or os.environ.get("RENDER_EXTERNAL_URL")
+    or os.environ.get("APP_URL")
+    or ""
+).strip().rstrip("/")
+try:
+    _ENV_PING_MIN = max(1, min(60, int(os.environ.get("KEEP_ALIVE_INTERVAL_MIN") or 5)))
+except Exception:
+    _ENV_PING_MIN = 5
+
 _MAMUN_SETTINGS: Dict[str, Any] = {
     "brand_name": "JXE GLORY",
     "max_bots": 32,
-    "keep_alive_url": "",
-    "keep_alive_interval_min": 5,
+    "keep_alive_url": _ENV_KEEP_ALIVE,
+    "keep_alive_interval_min": _ENV_PING_MIN,
     "auto_join_clan_id": "",
 }
+
+_SELF_PING_STATE: Dict[str, Any] = {
+    "enabled": True,
+    "ping_count": 0,
+    "fail_count": 0,
+    "last_ping_at": 0,
+    "last_ping_ok": None,
+    "last_status": 0,
+    "last_latency_ms": 0,
+    "last_error": "",
+}
+
+
+def _normalize_ping_url(raw_url: str) -> str:
+    txt = str(raw_url or "").strip().rstrip("/")
+    if not txt:
+        return ""
+    parsed = urllib.parse.urlparse(txt)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Keep-alive URL must start with http:// or https://")
+    origin = f"{parsed.scheme.lower()}://{parsed.netloc}"
+    path = parsed.path.rstrip("/")
+    if path.endswith("/api/ping"):
+        path = path[: -len("/api/ping")]
+    return f"{origin}{path}".rstrip("/")
+
+
+def _resolve_ping_target(configured_url: str, local_port: int = 3000) -> str:
+    clean = str(configured_url or "").strip().rstrip("/")
+    if clean:
+        try:
+            base = _normalize_ping_url(clean)
+            return f"{base}/api/ping"
+        except Exception:
+            pass
+    port = max(1, min(65535, int(local_port or 3000)))
+    return f"http://127.0.0.1:{port}/api/ping"
+
+
+def _execute_self_ping_sync(target_url: str, timeout: float = 10.0) -> Dict[str, Any]:
+    t0 = time.monotonic()
+    req = urllib.request.Request(
+        target_url,
+        headers={"User-Agent": "JXE-SelfPing/1.0", "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = int(getattr(resp, "status", 200) or 200)
+            resp.read(256)
+        latency_ms = max(1, int((time.monotonic() - t0) * 1000))
+        return {"ok": 200 <= status < 400, "status": status, "latency_ms": latency_ms, "error": ""}
+    except urllib.error.HTTPError as e:
+        latency_ms = max(1, int((time.monotonic() - t0) * 1000))
+        return {"ok": False, "status": int(e.code or 0), "latency_ms": latency_ms, "error": str(e)}
+    except Exception as e:
+        latency_ms = max(1, int((time.monotonic() - t0) * 1000))
+        return {"ok": False, "status": 0, "latency_ms": latency_ms, "error": str(e)[:180]}
+
+
+def get_self_ping_snapshot(local_port: int = 3000) -> Dict[str, Any]:
+    cfg_url = str(_MAMUN_SETTINGS.get("keep_alive_url") or "")
+    interval = max(1, min(60, int(_MAMUN_SETTINGS.get("keep_alive_interval_min") or 5)))
+    return {
+        "enabled": bool(_SELF_PING_STATE.get("enabled", True)),
+        "keep_alive_url": cfg_url,
+        "effective_url": _resolve_ping_target(cfg_url, local_port),
+        "interval_min": interval,
+        "ping_count": int(_SELF_PING_STATE.get("ping_count", 0) or 0),
+        "fail_count": int(_SELF_PING_STATE.get("fail_count", 0) or 0),
+        "last_ping_at": int(_SELF_PING_STATE.get("last_ping_at", 0) or 0),
+        "last_ping_ok": _SELF_PING_STATE.get("last_ping_ok"),
+        "last_status": int(_SELF_PING_STATE.get("last_status", 0) or 0),
+        "last_latency_ms": int(_SELF_PING_STATE.get("last_latency_ms", 0) or 0),
+        "last_error": str(_SELF_PING_STATE.get("last_error") or ""),
+    }
 
 
 def _decode_bundle_payload(raw_text: str, fallback_region: str = "BD") -> List[Dict[str, Any]]:
@@ -147,7 +237,56 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
     bot_state = ctx["bot_state"]
     load_all_team_files = ctx["load_all_team_files"]
     teams_dir = ctx["TEAMS_DIR"]
+    local_port = int(ctx.get("WEB_PORT") or os.environ.get("PORT") or 3000)
     invalidate_teams_memo = ctx.get("_invalidate_teams_memo", lambda: None)
+    ping_wake_event = asyncio.Event()
+
+    async def _perform_self_ping_once() -> Dict[str, Any]:
+        target = _resolve_ping_target(str(_MAMUN_SETTINGS.get("keep_alive_url") or ""), local_port)
+        res = await asyncio.to_thread(_execute_self_ping_sync, target, 10.0)
+        _SELF_PING_STATE["last_ping_at"] = int(time.time())
+        _SELF_PING_STATE["last_ping_ok"] = bool(res.get("ok"))
+        _SELF_PING_STATE["last_status"] = int(res.get("status") or 0)
+        _SELF_PING_STATE["last_latency_ms"] = int(res.get("latency_ms") or 0)
+        _SELF_PING_STATE["last_error"] = str(res.get("error") or "")
+        _SELF_PING_STATE["ping_count"] = int(_SELF_PING_STATE.get("ping_count", 0) or 0) + 1
+        if not res.get("ok"):
+            _SELF_PING_STATE["fail_count"] = int(_SELF_PING_STATE.get("fail_count", 0) or 0) + 1
+        return res
+
+    async def _self_ping_worker() -> None:
+        await asyncio.sleep(2.0)
+        while True:
+            try:
+                if _SELF_PING_STATE.get("enabled", True):
+                    await _perform_self_ping_once()
+                interval_sec = max(60, min(3600, int(_MAMUN_SETTINGS.get("keep_alive_interval_min") or 5) * 60))
+                ping_wake_event.clear()
+                try:
+                    await asyncio.wait_for(ping_wake_event.wait(), timeout=interval_sec)
+                except asyncio.TimeoutError:
+                    pass
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                await asyncio.sleep(15.0)
+
+    async def _on_startup_self_ping(_app: aiohttp.web.Application) -> None:
+        task = getattr(_app, "_jxe_self_ping_task", None)
+        if task is None or task.done():
+            _app._jxe_self_ping_task = asyncio.create_task(_self_ping_worker())  # type: ignore[attr-defined]
+
+    async def _on_cleanup_self_ping(_app: aiohttp.web.Application) -> None:
+        task = getattr(_app, "_jxe_self_ping_task", None)
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    app.on_startup.append(_on_startup_self_ping)
+    app.on_cleanup.append(_on_cleanup_self_ping)
 
     def _spawn_team_accounts(accounts_list: List[Dict[str, Any]], region: str, clan_id: str, group_id: str, mode: str) -> None:
         os.makedirs(teams_dir, exist_ok=True)
@@ -212,7 +351,7 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
         else:
             updated = br_engine.update_gameplay_settings(body)
         if "mode" in body or body.get("preset") == "cs_100" or body.get("reset"):
-            mk = updated.get("mode", "cs_rank")
+            mk = updated.get("mode", "br_ranked")
             for t in load_all_team_files():
                 gid = str(t.get("group_id") or t.get("clan_id") or "default")
                 try:
@@ -227,7 +366,7 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
             return aiohttp.web.json_response({
                 "ok": True,
                 "running": bool(br_engine.GAMEPLAY_SETTINGS.get("matches_running", True)),
-                "mode": br_engine.GAMEPLAY_SETTINGS.get("mode", "cs_rank"),
+                "mode": br_engine.GAMEPLAY_SETTINGS.get("mode", "br_ranked"),
                 "target_matches": int(br_engine.GAMEPLAY_SETTINGS.get("target_matches", 0) or 0),
                 "completed_matches": int(getattr(bot_state, "total_matches", 0) or 0),
                 "active_matches": sum(int(a.get("active_matches", 0) or 0) for a in bot_state.accounts.values()),
@@ -243,6 +382,7 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
             for t in load_all_team_files():
                 gid = str(t.get("group_id") or t.get("clan_id") or "default")
                 br_engine.set_group_game_mode(gid, mk)
+                br_engine.reset_team_search_state(gid)
         if "target_matches" in body:
             br_engine.update_gameplay_settings({"target_matches": int(body["target_matches"] or 0)})
         if action == "start":
@@ -256,7 +396,7 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
         return aiohttp.web.json_response({
             "ok": True,
             "running": bool(br_engine.GAMEPLAY_SETTINGS.get("matches_running", True)),
-            "mode": br_engine.GAMEPLAY_SETTINGS.get("mode", "cs_rank"),
+            "mode": br_engine.GAMEPLAY_SETTINGS.get("mode", "br_ranked"),
             "target_matches": int(br_engine.GAMEPLAY_SETTINGS.get("target_matches", 0) or 0),
             "completed_matches": int(getattr(bot_state, "total_matches", 0) or 0),
         })
@@ -292,7 +432,7 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
         raw_text = str(body.get("raw") or body.get("bundle") or "")
         region = str(body.get("region") or "BD").upper()
         clan_id = str(body.get("clan_id") or body.get("guild_id") or "0000000000").strip()
-        mode = str(body.get("mode") or br_engine.GAMEPLAY_SETTINGS.get("mode") or "cs_rank")
+        mode = str(body.get("mode") or br_engine.GAMEPLAY_SETTINGS.get("mode") or "br_ranked")
         try:
             accs = _decode_bundle_payload(raw_text, region)
         except Exception as e:
@@ -436,12 +576,17 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
         return aiohttp.web.json_response(res)
 
     async def api_settings_get(request: aiohttp.web.Request):
-        return aiohttp.web.json_response({"ok": True, "settings": dict(_MAMUN_SETTINGS)})
+        return aiohttp.web.json_response({
+            "ok": True,
+            "settings": {**dict(_MAMUN_SETTINGS), "self_ping_enabled": bool(_SELF_PING_STATE.get("enabled", True))},
+            "self_ping": get_self_ping_snapshot(local_port),
+        })
 
     async def api_settings_upload(request: aiohttp.web.Request):
         body = await request.json()
         raw = str(body.get("content") or "")
         applied = []
+        ping_changed = False
         for line in raw.splitlines():
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
@@ -450,20 +595,38 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
             kl = k.strip().lower()
             v = v.strip()
             if kl in _MAMUN_SETTINGS:
-                if kl in ("max_bots", "keep_alive_interval_min"):
-                    _MAMUN_SETTINGS[kl] = int(v)
+                if kl == "max_bots":
+                    _MAMUN_SETTINGS[kl] = max(1, min(32, int(v)))
+                elif kl == "keep_alive_interval_min":
+                    _MAMUN_SETTINGS[kl] = max(1, min(60, int(v)))
+                    ping_changed = True
+                elif kl == "keep_alive_url":
+                    _MAMUN_SETTINGS[kl] = _normalize_ping_url(v) if v else ""
+                    ping_changed = True
                 else:
                     _MAMUN_SETTINGS[kl] = v
                 applied.append(k.strip())
-        return aiohttp.web.json_response({"ok": True, "applied": applied, "settings": dict(_MAMUN_SETTINGS)})
+            elif kl == "self_ping_enabled":
+                _SELF_PING_STATE["enabled"] = v.lower() in ("1", "true", "yes", "on")
+                ping_changed = True
+                applied.append(k.strip())
+        if ping_changed:
+            ping_wake_event.set()
+        return aiohttp.web.json_response({
+            "ok": True,
+            "applied": applied,
+            "settings": dict(_MAMUN_SETTINGS),
+            "self_ping": get_self_ping_snapshot(local_port),
+        })
 
     async def api_settings_template(request: aiohttp.web.Request):
         lines = [
-            "# AURA FFX Runtime Configuration (file.mamun)",
+            "# JXE GLORY Runtime Configuration (file.mamun)",
             f"BRAND_NAME={_MAMUN_SETTINGS['brand_name']}",
             f"MAX_BOTS={_MAMUN_SETTINGS['max_bots']}",
             f"KEEP_ALIVE_URL={_MAMUN_SETTINGS['keep_alive_url']}",
             f"KEEP_ALIVE_INTERVAL_MIN={_MAMUN_SETTINGS['keep_alive_interval_min']}",
+            f"SELF_PING_ENABLED={'true' if _SELF_PING_STATE.get('enabled', True) else 'false'}",
             f"AUTO_JOIN_CLAN_ID={_MAMUN_SETTINGS['auto_join_clan_id']}",
         ]
         return aiohttp.web.Response(
@@ -474,13 +637,63 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
 
     async def api_settings_reset(request: aiohttp.web.Request):
         _MAMUN_SETTINGS.update({
-            "brand_name": "AURA FFX",
+            "brand_name": "JXE GLORY",
             "max_bots": 32,
-            "keep_alive_url": "",
-            "keep_alive_interval_min": 5,
+            "keep_alive_url": _ENV_KEEP_ALIVE,
+            "keep_alive_interval_min": _ENV_PING_MIN,
             "auto_join_clan_id": "",
         })
-        return aiohttp.web.json_response({"ok": True, "settings": dict(_MAMUN_SETTINGS)})
+        _SELF_PING_STATE["enabled"] = True
+        ping_wake_event.set()
+        return aiohttp.web.json_response({
+            "ok": True,
+            "settings": dict(_MAMUN_SETTINGS),
+            "self_ping": get_self_ping_snapshot(local_port),
+        })
+
+    async def api_self_ping(request: aiohttp.web.Request):
+        if request.method == "GET":
+            return aiohttp.web.json_response({"ok": True, "self_ping": get_self_ping_snapshot(local_port)})
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        action = str(body.get("action") or "").strip().lower()
+        changed = False
+        if "enabled" in body:
+            _SELF_PING_STATE["enabled"] = bool(body["enabled"])
+            changed = True
+        if "keep_alive_url" in body or "url" in body:
+            raw_u = str(body.get("keep_alive_url") if "keep_alive_url" in body else body.get("url") or "").strip()
+            try:
+                _MAMUN_SETTINGS["keep_alive_url"] = _normalize_ping_url(raw_u) if raw_u else ""
+                changed = True
+            except ValueError as e:
+                return aiohttp.web.json_response({"ok": False, "error": str(e)}, status=400)
+        if "interval_min" in body or "keep_alive_interval_min" in body:
+            raw_m = body.get("interval_min") if "interval_min" in body else body.get("keep_alive_interval_min")
+            try:
+                _MAMUN_SETTINGS["keep_alive_interval_min"] = max(1, min(60, int(raw_m or 5)))
+                changed = True
+            except Exception:
+                return aiohttp.web.json_response({"ok": False, "error": "Interval must be 1-60 minutes"}, status=400)
+        if changed:
+            ping_wake_event.set()
+        ping_result = None
+        if action == "ping_now":
+            ping_result = await _perform_self_ping_once()
+        if changed:
+            bot_state.log(
+                f"[SELF-PING] {'Enabled' if _SELF_PING_STATE['enabled'] else 'Disabled'} "
+                f"({_resolve_ping_target(str(_MAMUN_SETTINGS.get('keep_alive_url') or ''), local_port)} every "
+                f"{_MAMUN_SETTINGS['keep_alive_interval_min']}m)",
+                "info",
+            )
+        return aiohttp.web.json_response({
+            "ok": True,
+            "ping_result": ping_result,
+            "self_ping": get_self_ping_snapshot(local_port),
+        })
 
     async def api_backup_export(request: aiohttp.web.Request):
         return aiohttp.web.json_response({
@@ -507,7 +720,7 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
                 str(t.get("region") or "BD").upper(),
                 str(t.get("clan_id") or "0"),
                 gid,
-                str(t.get("game_mode") or br_engine.GAMEPLAY_SETTINGS.get("mode") or "cs_rank"),
+                str(t.get("game_mode") or br_engine.GAMEPLAY_SETTINGS.get("mode") or "br_ranked"),
             )
             restored += 1
         return aiohttp.web.json_response({"ok": True, "restored": restored})
@@ -517,8 +730,8 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
         return aiohttp.web.json_response({
             "ok": True,
             "modes": [
-                {"key": "cs_rank", "label": "CS Rank", "short": "CS Rank", "desc": "4-bot Clash Squad Ranked (mode=6, match_mode=15)"},
                 {"key": "br_ranked", "label": "BR Rank", "short": "BR Rank", "desc": "4-bot Battle Royale Ranked (mode=1, match_mode=1)"},
+                {"key": "cs_rank", "label": "CS Rank", "short": "CS Rank", "desc": "4-bot Clash Squad Ranked (mode=6, match_mode=15, Lv.8+)"},
                 {"key": "br_classic_squad", "label": "BR Classic", "short": "BR Classic", "desc": "4-bot Battle Royale Classic (mode=1, match_mode=0)"},
                 {"key": "lone_wolf", "label": "Lone Wolf", "short": "Lone Wolf", "desc": "2-bot Lone Wolf Duo (mode=11, match_mode=43)"},
             ],
@@ -527,12 +740,13 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
 
     async def api_levelup_mode(request: aiohttp.web.Request):
         body = await request.json()
-        mode = str(body.get("mode") or "cs_rank").strip().lower()
+        mode = str(body.get("mode") or "br_ranked").strip().lower()
         br_engine.update_gameplay_settings({"mode": mode})
         updated = 0
         for t in load_all_team_files():
             gid = str(t.get("group_id") or t.get("clan_id") or "default")
             br_engine.set_group_game_mode(gid, mode)
+            br_engine.reset_team_search_state(gid)
             updated += 1
         return aiohttp.web.json_response({"ok": True, "mode": mode, "updated_squads": updated})
 
@@ -541,7 +755,7 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
         raw_text = str(body.get("bundle") or body.get("accounts_code") or body.get("raw") or "").strip()
         region = str(body.get("region") or "BD").upper()
         clan_id = str(body.get("clan_id") or body.get("guild_id") or "0000000000").strip()
-        mode = str(body.get("mode") or br_engine.GAMEPLAY_SETTINGS.get("mode") or "cs_rank")
+        mode = str(body.get("mode") or br_engine.GAMEPLAY_SETTINGS.get("mode") or "br_ranked")
         try:
             accs = _decode_bundle_payload(raw_text, region)
         except Exception as e:
@@ -585,6 +799,8 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
         ("POST", "/api/settings/upload", api_settings_upload),
         ("GET", "/api/settings/template", api_settings_template),
         ("POST", "/api/settings/reset", api_settings_reset),
+        ("GET", "/api/self_ping", api_self_ping),
+        ("POST", "/api/self_ping", api_self_ping),
         ("GET", "/api/backup/export", api_backup_export),
         ("POST", "/api/backup/import", api_backup_import),
         ("GET", "/api/levelup/state", api_levelup_state),

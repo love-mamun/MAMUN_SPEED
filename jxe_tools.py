@@ -12,7 +12,9 @@ Reuses existing source modules without mutating them:
 import importlib.util
 import json
 import os
+import sys
 import time
+import types
 import urllib.request
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
@@ -23,15 +25,69 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 _MOD_CACHE: Dict[str, Any] = {}
 
 
+def _ensure_optional_shims() -> None:
+    if "flask" not in sys.modules:
+        try:
+            __import__("flask")
+        except ImportError:
+            fl = types.ModuleType("flask")
+
+            class _DummyApp:
+                def __init__(self, *_a, **_k):
+                    self.config = {}
+                    self.json = types.SimpleNamespace(ensure_ascii=False, sort_keys=False)
+
+                def route(self, *_a, **_k):
+                    return lambda fn: fn
+
+                def get(self, *_a, **_k):
+                    return lambda fn: fn
+
+                def post(self, *_a, **_k):
+                    return lambda fn: fn
+
+                def errorhandler(self, *_a, **_k):
+                    return lambda fn: fn
+
+                def __getattr__(self, _name):
+                    return lambda *_a, **_k: (lambda fn: fn)
+
+            fl.Flask = _DummyApp
+            fl.request = types.SimpleNamespace(args={}, json=None, method="GET", headers={})
+            fl.jsonify = lambda *a, **k: k if k else (a[0] if a else {})
+            fl.Response = lambda *a, **k: None
+            fl.render_template_string = lambda s, **_k: s
+            sys.modules["flask"] = fl
+
+    if "rich.console" not in sys.modules:
+        try:
+            __import__("rich.console")
+        except ImportError:
+            rc = types.ModuleType("rich")
+            rc_con = types.ModuleType("rich.console")
+            rc_con.Console = lambda *_a, **_k: types.SimpleNamespace(print=lambda *a, **k: None)
+            rc.console = rc_con
+            sys.modules["rich"] = rc
+            sys.modules["rich.console"] = rc_con
+
+
 def _load_mod(alias: str, filename: str):
     if alias in _MOD_CACHE:
         return _MOD_CACHE[alias]
     path = os.path.join(BASE_DIR, filename)
     if not os.path.exists(path):
         raise FileNotFoundError(f"Source module missing: {filename}")
+    _ensure_optional_shims()
     spec = importlib.util.spec_from_file_location(alias, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load module spec for {filename}")
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    sys.modules[alias] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        sys.modules.pop(alias, None)
+        raise
     _MOD_CACHE[alias] = mod
     return mod
 

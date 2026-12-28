@@ -1,5 +1,5 @@
 import sys, asyncio, httpx, random, json, socket, struct, time, os, uuid, threading, multiprocessing, queue, atexit
-import itertools, secrets, traceback, base64, collections, math
+import itertools, secrets, traceback, base64, collections, math, zlib
 import requests, hmac, string, hashlib
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple, Any
@@ -201,7 +201,7 @@ GAME_MODE_CONFIG = {
     'lone_wolf': {'mode': 11, 'match_mode': 43, 'map_id': 1, 'bots': 2, 'label': 'Lone Wolf'},
 }
 GAMEPLAY_SETTINGS = {
-    'mode': 'cs_rank',
+    'mode': 'br_ranked',
     'target_matches': 0,
     'parallel_matches': 1,
     'matches_running': True,
@@ -216,14 +216,14 @@ GAMEPLAY_SETTINGS = {
     'cs_periodic_jump': False,
     'br_plane_unfollow': True,
     'br_obstacle_passthrough': True,
-    'br_zone_follow': False,
+    'br_zone_follow': True,
     'br_homer_skill': True,
     'br_enemy_orbit': True,
     'br_periodic_jump': False,
 }
 
 def get_mode_params(mode_key: Optional[str] = None) -> Dict[str, Any]:
-    k = str(mode_key or GAMEPLAY_SETTINGS.get('mode') or 'cs_rank').strip().lower()
+    k = str(mode_key or GAMEPLAY_SETTINGS.get('mode') or 'br_ranked').strip().lower()
     if k == 'br_solo':
         k = 'br_classic_squad'
     return dict(GAME_MODE_CONFIG.get(k, GAME_MODE_CONFIG['br_ranked']))
@@ -236,8 +236,8 @@ def update_gameplay_settings(updates: Optional[Dict[str, Any]] = None) -> Dict[s
             if k not in GAMEPLAY_SETTINGS:
                 continue
             if k == 'mode':
-                mk = str(v or 'cs_rank').strip().lower()
-                new_mk = mk if mk in GAME_MODE_CONFIG else 'cs_rank'
+                mk = str(v or 'br_ranked').strip().lower()
+                new_mk = mk if mk in GAME_MODE_CONFIG else 'br_ranked'
                 if new_mk != GAMEPLAY_SETTINGS.get('mode'):
                     mode_changed = True
                 GAMEPLAY_SETTINGS[k] = new_mk
@@ -263,10 +263,14 @@ def update_gameplay_settings(updates: Optional[Dict[str, Any]] = None) -> Dict[s
     MAX_CONCURRENT_MATCHES = max(0, min(10, int(GAMEPLAY_SETTINGS.get('parallel_matches', 1) or 0)))
     _accept_friend_request = bool(GAMEPLAY_SETTINGS.get('auto_accept_friend', True))
     if mode_changed and '_team_states' in globals():
-        mk_now = GAMEPLAY_SETTINGS.get('mode', 'cs_rank')
+        mk_now = GAMEPLAY_SETTINGS.get('mode', 'br_ranked')
         for _ts_item in list(_team_states.values()):
             if isinstance(_ts_item, dict):
                 _ts_item['game_mode'] = mk_now
+                _ts_item['classic_solo_fallback'] = False
+                _ts_item['queue_err_code'] = None
+                _ts_item['queue_err_retries'] = 0
+                _ts_item['consecutive_search_timeouts'] = 0
     if 'udp_shard_pool' in globals():
         try:
             udp_shard_pool.sync_settings(GAMEPLAY_SETTINGS)
@@ -811,7 +815,7 @@ async def _get_total_match_count():
         return sum(_match_counters.values())
 
 def _new_team_state():
-    return {'peers': {}, 'known_uids': set(), 'expected_bots': None, 'game_mode': GAMEPLAY_SETTINGS.get('mode', 'cs_rank'), 'fixed_leader': None, 'leader_uid': None, 'team_code': None, 'team_creating': False, 'invites_sent': False, 'pk_code': None, 'searching': False, 'search_started_at': None, 'queue_acked': False, 'queue_cooldown_at': 0.0, 'last_cooldown_rx_at': 0.0, 'queue_cooldown_seen': False, 'queue_ack_event': None, 'server_in_match_hold': False, 'match_done_event': asyncio.Event(), 'resent_sm_epoch': -1, 'ready_seq': 0, 'ready_seq_event': None, 'epoch': 0, 'consecutive_search_timeouts': 0, 'search_refresh_cycles': 0, 'search_stopped': False, 'last_timeout_epoch': -1, 'members': set(), 'confirmed_members': set(), 'ready_members': set(), 'last_accept': {}, 'ready_event': None, 'confirmed_event': None, 'all_ready_event': None, 'team_code_event': None, 'create_failed_event': None, 'peers_event': asyncio.Event(), 'members_lock': asyncio.Lock(), 'lock': asyncio.Lock()}
+    return {'peers': {}, 'known_uids': set(), 'expected_bots': None, 'game_mode': GAMEPLAY_SETTINGS.get('mode', 'br_ranked'), 'fixed_leader': None, 'leader_uid': None, 'team_code': None, 'team_creating': False, 'invites_sent': False, 'pk_code': None, 'searching': False, 'search_started_at': None, 'queue_acked': False, 'queue_cooldown_at': 0.0, 'last_cooldown_rx_at': 0.0, 'queue_cooldown_seen': False, 'queue_ack_event': None, 'queue_err_code': None, 'queue_err_at': 0.0, 'queue_err_event': None, 'queue_err_retries': 0, 'classic_solo_fallback': False, 'server_in_match_hold': False, 'match_done_event': asyncio.Event(), 'resent_sm_epoch': -1, 'ready_seq': 0, 'ready_seq_event': None, 'epoch': 0, 'consecutive_search_timeouts': 0, 'search_refresh_cycles': 0, 'search_stopped': False, 'last_timeout_epoch': -1, 'members': set(), 'confirmed_members': set(), 'ready_members': set(), 'last_accept': {}, 'ready_event': None, 'confirmed_event': None, 'all_ready_event': None, 'team_code_event': None, 'create_failed_event': None, 'peers_event': asyncio.Event(), 'members_lock': asyncio.Lock(), 'lock': asyncio.Lock()}
 
 def _resolve_req_bots(ts: Optional[dict] = None) -> int:
     eb = ts.get('expected_bots') if isinstance(ts, dict) else None
@@ -834,10 +838,17 @@ def set_group_expected_bots(group_id: Optional[str], count: int):
 
 def set_group_game_mode(group_id: Optional[str], mode_key: str):
     ts = _get_team_state(group_id)
-    mk = str(mode_key or 'cs_rank').strip().lower()
+    mk = str(mode_key or 'br_ranked').strip().lower()
+    if mk == 'br_solo':
+        mk = 'br_classic_squad'
     if mk in GAME_MODE_CONFIG:
+        if ts.get('game_mode') != mk:
+            ts['classic_solo_fallback'] = False
+            ts['queue_err_code'] = None
+            ts['queue_err_retries'] = 0
+            ts['consecutive_search_timeouts'] = 0
         ts['game_mode'] = mk
-    return ts.get('game_mode', 'cs_rank')
+    return ts.get('game_mode', 'br_ranked')
 
 def reset_team_search_state(group_id: Optional[str]=None):
     ts = _get_team_state(group_id)
@@ -848,6 +859,8 @@ def reset_team_search_state(group_id: Optional[str]=None):
     ts['queue_cooldown_at'] = 0.0
     ts['last_cooldown_rx_at'] = 0.0
     ts['queue_cooldown_seen'] = False
+    ts['queue_err_code'] = None
+    ts['queue_err_retries'] = 0
     ts['server_in_match_hold'] = False
     return ts
 
@@ -861,6 +874,7 @@ async def _trigger_squad_restart(ts: dict, reason: str='Squad restart', rotate_l
         ts['queue_cooldown_at'] = 0.0
         ts['last_cooldown_rx_at'] = 0.0
         ts['queue_cooldown_seen'] = False
+        ts['queue_err_code'] = None
         ts['server_in_match_hold'] = False
         ts['resent_sm_epoch'] = -1
         ts['ready_seq'] = 0
@@ -883,7 +897,7 @@ async def _trigger_squad_restart(ts: dict, reason: str='Squad restart', rotate_l
             ts['leader_uid'] = ts['fixed_leader']
         peers_snap = list(ts.get('peers', {}).items())
         ts['peers'].clear()
-        for _ek in ('ready_event', 'team_code_event', 'create_failed_event', 'peers_event', 'confirmed_event', 'all_ready_event', 'queue_ack_event', 'ready_seq_event', 'match_done_event'):
+        for _ek in ('ready_event', 'team_code_event', 'create_failed_event', 'peers_event', 'confirmed_event', 'all_ready_event', 'queue_ack_event', 'queue_err_event', 'ready_seq_event', 'match_done_event'):
             _eobj = ts.get(_ek)
             if _eobj is not None:
                 _eobj.set()
@@ -1547,8 +1561,12 @@ def accept_team_invite(target_uid, group_id, key, iv, region='BD', game_version=
 def start_match_team(account_id, key, iv, region='BD', mode=1, match_mode=1):
     cmd = _sq_prefix('05', region)
     reg = str(region).upper() if region else 'BD'
-    fields = {1: 9, 2: {1: int(account_id), 3: int(mode), 4: 3, 7: {1: 'IDC1', 2: 410, 3: reg}, 8: int(match_mode), 13: int(match_mode), 14: int(match_mode)}}
-    return create_packet(create_proto(fields).hex(), cmd, key, iv)
+    inner = {1: int(account_id), 3: int(mode), 4: 3, 7: {1: 'IDC1', 2: 410, 3: reg}}
+    if int(match_mode) != 0:
+        inner[8] = int(match_mode)
+        inner[13] = int(match_mode)
+        inner[14] = int(match_mode)
+    return create_packet(create_proto({1: 9, 2: inner}).hex(), cmd, key, iv)
 
 def ready_for_game(uid, key, iv, region='BD'):
     cmd = _sq_prefix('05', region)
@@ -2046,7 +2064,108 @@ async def send_keep_alive(region='BD'):
         return bytes.fromhex('0219')
 BR_HEX = '12ff093a111a064555524f50450a044944433110aa013a101a064555524f50450a044944433210316290094207312e3133352e320a8001303838463832424630324139363736373032303130313030303030303030303030303031363030303130303135303030323232463937454545304630303030303034363736323531343030303030303030303030303030303030303030303030303030303030303030303030303066663030303030303030636163666131366410241afb02735d5e571400024a775d45414d1a041b1c001f11010449715f4243481a001e1d071c1703004b1a4066785c524570735c51486775421b5c5a4c07504042685a63610816054e19025e75196001477c015165406370195f5547404e4550640103020f1304064863754268676c755f65576e40467e5f0a417a4701026d675d6e73670b1108495a4c6a0b78470b740065645e525a057258425f584a447d4e6759440c11044e7c596d7f4b625f7d04055a47505c4e1d6b5b4107447d7201057d7f0f14084e430457674f7e517d72015172415d027473577c4d615f79535256780911030f4d5e027a797f614165067806505d53777750475e75064257076500460817014e741e7e5078487e7a7c465e7669767153497064605a7376677773550d160148037e18675966787f4c42607a645f577e7b441b460776026b18685d0b110205490060020f70676175654674706671797f41067346677c4e06585e780f15074c57047b40517075415f6364027259674b5b0166407f7340600407770a22047a5d5c52300b3a0a16730506716272751613480350015ae90403626253513635686e556f4e36416456324b796f566c636f477776484f624e56526c4d727073504b4f43654177616848494176795556497273743752737149734a7a786b3247525268377a2f637664626d504f6a73552f79626d38547a4c69586d2f474351696d494b53486833447955726f39515152756c34545350626d6d624b7949565937545671577059455372323646572f59624578507338514f706d317372785455736c30796a434144444d4f34616a654b615753366361496c554b4963797a494e396d52516f715277687939797257476d337a644345337a6a61436f492f5a585233656f65365a42647a64677654636b6b665733356e4d4c6a6a565072564b6433523172756174394e50514150724a5546627859696c4c5a3859707336654d5447666b6649793574666a526c314d4648706b51774c6373374439656378566c41636f374e664f6d2b30654756466c4434744478706771385533595973587645384842502f70666c767a737138316a32524f4d7857437556445442492f684735625462773166456e4249725162762b636144775147696f74554e316d4c4b77734379456f4766706746614251457645672b736a764c4c78704743334c304a5344532f74526169504354553344374e6249306547516651622f5a466f4c36455630775a324d6f583932414c572f5049752f56634663584e70596b356f7966326151416a536971486a2f363276354843644f525551303578754e6171795251625653704654303137655237675255636b4966366c6f447476342b514e4a4670766d74757077707774396a5a5974437a4b56743657726d6e36785837706658456251555434684f37580a0101100140014a0801090a0b121920275801a201050803108b03a201050804108803a20105080510c001a20105081d10cc01a2010408161078a20105080e10af01a2010208150801'
 
-async def start_game_battle_royale(region, client_version, writer, key, iv):
+def _pb_split_tlv(buf: bytes):
+    out = []
+    i = 0
+    n = len(buf)
+    while i < n:
+        tag = 0
+        shift = 0
+        while i < n:
+            b = buf[i]
+            i += 1
+            tag |= (b & 127) << shift
+            if not (b & 128):
+                break
+            shift += 7
+            if shift > 28:
+                return None
+        fn = tag >> 3
+        wt = tag & 7
+        if fn == 0:
+            return None
+        if wt == 0:
+            v = 0
+            shift = 0
+            while i < n:
+                b = buf[i]
+                i += 1
+                v |= (b & 127) << shift
+                if not (b & 128):
+                    break
+                shift += 7
+            out.append((fn, wt, v))
+        elif wt == 2:
+            ln = 0
+            shift = 0
+            while i < n:
+                b = buf[i]
+                i += 1
+                ln |= (b & 127) << shift
+                if not (b & 128):
+                    break
+                shift += 7
+            if ln < 0 or i + ln > n:
+                return None
+            out.append((fn, wt, buf[i:i + ln]))
+            i += ln
+        elif wt == 5:
+            if i + 4 > n:
+                return None
+            out.append((fn, wt, buf[i:i + 4]))
+            i += 4
+        elif wt == 1:
+            if i + 8 > n:
+                return None
+            out.append((fn, wt, buf[i:i + 8]))
+            i += 8
+        else:
+            return None
+    return out
+
+def _pb_join_tlv(items) -> bytes:
+    buf = bytearray()
+    for fn, wt, val in items:
+        if wt == 0:
+            buf.extend(_pb_varint(fn, int(val)))
+        elif wt == 2:
+            buf.extend(_pb_length(fn, bytes(val)))
+        elif wt == 5:
+            buf.extend(encode_varint((fn << 3) | 5) + bytes(val))
+        elif wt == 1:
+            buf.extend(encode_varint((fn << 3) | 1) + bytes(val))
+    return bytes(buf)
+
+def _patch_start_match_bytes(packet: bytes, mode: int = 1, match_mode: int = 1, map_id: int = 1) -> bytes:
+    try:
+        top = _pb_split_tlv(bytes(packet))
+        if not top:
+            return packet
+        patched_top = []
+        changed = False
+        for fn, wt, val in top:
+            if fn == 2 and wt == 2:
+                sub = _pb_split_tlv(val)
+                if sub:
+                    new_sub = []
+                    for sfn, swt, sval in sub:
+                        if sfn == 1 and swt == 2 and 0 <= int(mode) <= 255:
+                            new_sub.append((sfn, swt, bytes([int(mode) & 255])))
+                        elif sfn == 2 and swt == 0:
+                            new_sub.append((sfn, swt, int(match_mode)))
+                        elif sfn == 8 and swt == 0:
+                            new_sub.append((sfn, swt, int(map_id)))
+                        else:
+                            new_sub.append((sfn, swt, sval))
+                    patched_top.append((fn, wt, _pb_join_tlv(new_sub)))
+                    changed = True
+                    continue
+            patched_top.append((fn, wt, val))
+        return _pb_join_tlv(patched_top) if changed else packet
+    except Exception:
+        return packet
+
+async def start_game_battle_royale(region, client_version, writer, key, iv, mode=1, match_mode=1, map_id=1):
     packet = bytes.fromhex(BR_HEX)
     try:
         proto = JXE_X.StartMatch()
@@ -2060,6 +2179,7 @@ async def start_game_battle_royale(region, client_version, writer, key, iv):
         packet = proto.SerializeToString()
     except Exception:
         pass
+    packet = _patch_start_match_bytes(packet, mode=mode, match_mode=match_mode, map_id=map_id)
     enc = (await aes_encrypt(packet, key, iv)).hex()
     plen = len(enc) // 2
     hl = hex(plen)[2:]
@@ -2069,7 +2189,7 @@ async def start_game_battle_royale(region, client_version, writer, key, iv):
     final = pfx + '0' * (6 - len(hl)) + hl + enc
     writer.write(bytes.fromhex(final))
     await writer.drain()
-    print_info(f'[BR] search sent ({plen}B) R={reg}')
+    print_info(f'[BR] search sent ({plen}B) R={reg} M={int(mode)}/{int(match_mode)}')
 
 def _udp_send(loop, sock_or_transport, data: bytes, addr):
     if hasattr(sock_or_transport, 'sendto') and not isinstance(sock_or_transport, socket.socket):
@@ -2460,10 +2580,6 @@ def _sync_decode_packet(packet, key, mask=None, needed_cmds=None):
                     if not crc_ok:
                         continue
                 return {'kind': kind, 'layout': layout, 'headerLen': hdr_len, 'msgKey': data[0], 'cmd': cmd, 'flags': f['flags'], 'sendOption': f['sendOption'], 'orderId': f.get('orderId'), 'length': f['length'], 'content': b'', 'crcOk': True if crc_ok is None else crc_ok, 'score': 2, 'total': n}
-            if cmd in (MSG_PLAYER_STATE_SYNC, 2001, 20001) and not (f['flags'] & 17):
-                flen = f['length']
-                if flen < 16 or data[hdr_len] != 0 or data[hdr_len + 1] != 2:
-                    return {'kind': kind, 'layout': layout, 'headerLen': hdr_len, 'msgKey': data[0], 'cmd': cmd, 'flags': f['flags'], 'sendOption': f['sendOption'], 'orderId': f.get('orderId'), 'length': flen, 'content': b'', 'crcOk': True, 'score': 2, 'total': n}
         if crc_ok is None:
             crc_ok = (data[1] & 127) == _sync_crc7_buff(0, memoryview(data)[2:])
         body = data[hdr_len:hdr_len + f['length']]
@@ -2825,6 +2941,15 @@ class MoveState:
         self.safe_zone = None
         self.last_homer_at = 0.0
         self.plane_ejected = False
+        self.rudp_out_seq = 1
+
+    def next_rudp_order(self) -> int:
+        seq = int(self.rudp_out_seq or 1) & 65535
+        if seq == 0:
+            seq = 1
+        nxt = (seq + 1) & 65535
+        self.rudp_out_seq = 1 if nxt == 0 else nxt
+        return seq
 
     def diagnostics(self):
         top = ', '.join((f'{c}x{n}' for c, n in self.cmd_counts.most_common(10))) or 'none'
@@ -2837,10 +2962,10 @@ class MoveState:
             oid = frame['orderId']
             if cmd == 130 or self.pending_ack is None or (oid - self.pending_ack & 65535 < 32768):
                 self.pending_ack = oid
-        if cmd in (MSG_PLAYER_STATE_SYNC, 2001, 20001, 20038, 2038) and not (frame.get('flags', 0) & 17):
-            self._on_own_state(frame['content'] or b'')
-        elif cmd in (117, 330, 411, 790, 877):
-            self._on_zone_frame(frame.get('content') or b'')
+        if cmd in (MSG_PLAYER_STATE_SYNC, 2001, 20001, 20012, 2012, 20014, 2014, 20038, 2038):
+            self._on_own_state(frame.get('content') or b'', cmd=cmd, flags=frame.get('flags', 0))
+        elif cmd in (117, 330, 411, 790, 877, 1267):
+            self._on_zone_frame(frame.get('content') or b'', cmd=cmd)
         elif cmd == 3:
             c = frame['content'] or b''
             if len(c) >= 4:
@@ -2848,52 +2973,231 @@ class MoveState:
                 if sent is not None:
                     self.rtt_ms = int((time.time() - sent) * 1000)
 
-    def _on_zone_frame(self, content: bytes):
+    @staticmethod
+    def _maybe_decompress_udp(raw: bytes) -> bytes:
+        if not raw or len(raw) < 4:
+            return raw
+        for off in (0, 2, 4):
+            if off + 2 <= len(raw) and raw[off] == 0x78 and raw[off + 1] in (0x01, 0x5E, 0x9C, 0xDA):
+                try:
+                    return zlib.decompress(raw[off:])
+                except Exception:
+                    pass
+        return raw
+
+    def _on_zone_frame(self, content: bytes, cmd: int = 0):
         if not content or len(content) < 4:
             return
-        try:
-            vals = read_varints(content)
-            if len(vals) >= 3:
-                zx = float(zigzag_decode(vals[0]))
-                zz = float(zigzag_decode(vals[1]))
-                radius = max(120.0, float(abs(vals[2])))
-                if -500000.0 <= zx <= 500000.0 and -500000.0 <= zz <= 500000.0:
-                    self.safe_zone = (zx, zz, radius, time.time())
-        except Exception:
-            pass
+        now = time.time()
+        candidates = []
+        base = self._maybe_decompress_udp(bytes(content))
+        candidates.append(base)
+        if base is not content:
+            candidates.append(bytes(content))
+        for raw_buf in candidates:
+            for off in (0, 4, 2, 1):
+                if off + 4 > len(raw_buf):
+                    continue
+                sub = raw_buf[off:]
+                # Strategy 1: Protobuf TLV inspection (fixed32 floats, varints/zigzag, nested submessages)
+                try:
+                    tlvs = _pb_split_tlv(sub)
+                except Exception:
+                    tlvs = []
+                if tlvs:
+                    floats_found = []
+                    ints_found = []
 
-    def _on_own_state(self, content):
-        if not content or len(content) < 16 or content[0] != 0 or content[1] != 2:
+                    def _collect_zone_tlv(items, depth=0):
+                        if depth > 2:
+                            return
+                        for _, wt, val in items:
+                            if wt == 5 and isinstance(val, (bytes, bytearray)) and len(val) == 4:
+                                try:
+                                    fv = struct.unpack('<f', val)[0]
+                                    if math.isfinite(fv) and -50000.0 <= fv <= 50000.0:
+                                        floats_found.append(float(fv))
+                                except Exception:
+                                    pass
+                            elif wt == 0 and isinstance(val, int):
+                                ints_found.append(int(val))
+                            elif wt == 2 and isinstance(val, (bytes, bytearray)):
+                                if len(val) in (12, 16) and len(val) % 4 == 0:
+                                    try:
+                                        unp = struct.unpack('<' + ('f' * (len(val) // 4)), val)
+                                        if all(math.isfinite(x) and -50000.0 <= x <= 50000.0 for x in unp):
+                                            floats_found.extend(float(x) for x in unp)
+                                    except Exception:
+                                        pass
+                                sub_tlv = _pb_split_tlv(bytes(val))
+                                if sub_tlv:
+                                    _collect_zone_tlv(sub_tlv, depth + 1)
+
+                    _collect_zone_tlv(tlvs)
+                    if len(floats_found) >= 4:
+                        zx, _zy, zz, rad = floats_found[0], floats_found[1], floats_found[2], abs(floats_found[3])
+                        if -50000.0 <= zx <= 50000.0 and -50000.0 <= zz <= 50000.0 and 10.0 <= rad <= 50000.0:
+                            self.safe_zone = (zx, zz, rad, now)
+                            return
+                    if len(floats_found) >= 3:
+                        zx, zz, rad = floats_found[0], floats_found[1], abs(floats_found[2])
+                        if -50000.0 <= zx <= 50000.0 and -50000.0 <= zz <= 50000.0 and 10.0 <= rad <= 50000.0:
+                            self.safe_zone = (zx, zz, rad, now)
+                            return
+                    if len(ints_found) >= 3:
+                        for i0 in range(len(ints_found) - 2):
+                            zx = float(zigzag_decode(ints_found[i0]))
+                            zz = float(zigzag_decode(ints_found[i0 + 1]))
+                            rad = float(abs(ints_found[i0 + 2]))
+                            if -50000.0 <= zx <= 50000.0 and -50000.0 <= zz <= 50000.0 and 10.0 <= rad <= 50000.0 and (zx != 0.0 or zz != 0.0):
+                                self.safe_zone = (zx, zz, rad, now)
+                                return
+
+                # Strategy 2: Raw packed IEEE-754 float tuples (<ffff or <fff)
+                def _valid_float_coord(v: float) -> bool:
+                    return math.isfinite(v) and -50000.0 <= v <= 50000.0 and (v == 0.0 or abs(v) >= 1e-3)
+
+                if len(sub) >= 16:
+                    try:
+                        zx, _zy, zz, rad = struct.unpack_from('<ffff', sub, 0)
+                        if (
+                            _valid_float_coord(zx)
+                            and _valid_float_coord(zz)
+                            and _valid_float_coord(rad)
+                            and (abs(zx) >= 1.0 or abs(zz) >= 1.0)
+                            and 10.0 <= abs(rad) <= 50000.0
+                        ):
+                            self.safe_zone = (float(zx), float(zz), float(abs(rad)), now)
+                            return
+                    except Exception:
+                        pass
+                if len(sub) >= 12:
+                    try:
+                        zx, zz, rad = struct.unpack_from('<fff', sub, 0)
+                        if (
+                            _valid_float_coord(zx)
+                            and _valid_float_coord(zz)
+                            and _valid_float_coord(rad)
+                            and (abs(zx) >= 1.0 or abs(zz) >= 1.0)
+                            and 10.0 <= abs(rad) <= 50000.0
+                        ):
+                            self.safe_zone = (float(zx), float(zz), float(abs(rad)), now)
+                            return
+                    except Exception:
+                        pass
+
+                # Strategy 3: Sequential zigzag varints (legacy UDP zone layout)
+                try:
+                    vals = read_varints(sub)
+                    if len(vals) >= 3:
+                        zx = float(zigzag_decode(vals[0]))
+                        zz = float(zigzag_decode(vals[1]))
+                        rad = float(abs(vals[2]))
+                        if -50000.0 <= zx <= 50000.0 and -50000.0 <= zz <= 50000.0 and 10.0 <= rad <= 50000.0:
+                            self.safe_zone = (zx, zz, rad, now)
+                            return
+                except Exception:
+                    pass
+
+    @staticmethod
+    def _valid_world_pos(x: float, y: float, z: float) -> bool:
+        if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+            return False
+        if not (-100000.0 <= x <= 100000.0 and -10000.0 <= y <= 10000.0 and -100000.0 <= z <= 100000.0):
+            return False
+        return True
+
+    def _apply_entity_state(self, entity_slot: int, x: float, y: float, z: float, vel_y: float = 0.0, physx_state: Optional[int] = None):
+        if not self._valid_world_pos(x, y, z):
             return
-        try:
-            v = read_varints(content)
-        except Exception:
-            self.last_2001_head = f'unparseable {content[:12].hex()}'
-            return
-        self.last_2001_head = v[:4]
-        if len(v) < 16 or v[0] != 0 or v[1] != 2:
-            return
-        entity_slot = v[2]
         if self.slot is not None and entity_slot != self.slot:
-            self.enemies[entity_slot] = (zigzag_decode(v[3]), zigzag_decode(v[4]), zigzag_decode(v[5]), time.time())
+            self.enemies[entity_slot] = (x, y, z, time.time())
             return
-        now_p = time.monotonic()
-        if self.slot is not None and self.server_pos is not None and now_p - self.last_parse_at < 0.8:
+        if x == 0.0 and y == 0.0 and z == 0.0 and self.server_pos is not None:
             return
-        self.last_parse_at = now_p
-        self.slot = entity_slot
-        self.server_pos = (zigzag_decode(v[3]), zigzag_decode(v[4]), zigzag_decode(v[5]))
-        self.server_vel_y = zigzag_decode(v[12])
-        self.server_physx_state = v[14]
+        self.last_parse_at = time.monotonic()
+        self.slot = int(entity_slot)
+        self.server_pos = (x, y, z)
+        self.server_vel_y = vel_y
+        if physx_state is not None:
+            self.server_physx_state = physx_state
         self.server_update_seq += 1
 
-def _sync_build_rudp_cmd(key_bytes, mask, cmd_id: int, body: bytes = b'', ack_order=None):
+    def _on_own_state(self, content, cmd: int = 20001, flags: int = 0):
+        if not content or len(content) < 8:
+            return
+        buf = self._maybe_decompress_udp(bytes(content))
+        cand_offsets = [0, 4, 2, 1, 8]
+        idx_0002 = buf.find(b'\x00\x02', 0, min(len(buf), 24))
+        if idx_0002 > 0 and idx_0002 not in cand_offsets:
+            cand_offsets.insert(1, idx_0002)
+        for off in cand_offsets:
+            if off >= len(buf) - 6:
+                continue
+            sub = buf[off:]
+            # Pattern A: Classic 0x00 0x02 player-state varints
+            if len(sub) >= 16 and sub[0] == 0 and sub[1] == 2:
+                try:
+                    v = read_varints(sub)
+                except Exception:
+                    v = []
+                if len(v) >= 6 and v[0] == 0 and v[1] == 2 and 0 <= v[2] <= 255:
+                    self.last_2001_head = v[:4]
+                    x, y, z = zigzag_decode(v[3]), zigzag_decode(v[4]), zigzag_decode(v[5])
+                    vel_y = zigzag_decode(v[12]) if len(v) > 12 else 0
+                    px = v[14] if len(v) > 14 else self.server_physx_state
+                    self._apply_entity_state(v[2], float(x), float(y), float(z), vel_y=float(vel_y), physx_state=px)
+                    return
+            # Pattern B: OB56 compact (5 << 24) | slot varints (same wire layout built by _sync_build_player_state_sync_2001)
+            try:
+                v = read_varints(sub)
+            except Exception:
+                v = []
+            if len(v) >= 4 and (v[0] >> 24) == 5 and 0 <= (v[0] & 255) <= 255:
+                eslot = v[0] & 255
+                self.last_2001_head = v[:4]
+                x, y, z = zigzag_decode(v[1]), zigzag_decode(v[2]), zigzag_decode(v[3])
+                vel_y = zigzag_decode(v[11]) if len(v) > 11 else 0
+                px = v[13] if len(v) > 13 else self.server_physx_state
+                if self._valid_world_pos(float(x), float(y), float(z)):
+                    self._apply_entity_state(eslot, float(x), float(y), float(z), vel_y=float(vel_y), physx_state=px)
+                    return
+        # Pattern C: Protobuf-wrapped OB56 own/state frame (e.g., 20012 / 20014 / 20038)
+        for off in (0, 4, 2, 1):
+            if off >= len(buf) - 6:
+                continue
+            tlvs = _pb_split_tlv(buf[off:])
+            if not tlvs:
+                continue
+            eslot = None
+            floats_p = []
+            for fn, wt, val in tlvs:
+                if fn == 1 and wt == 0 and 0 <= int(val) <= 255:
+                    eslot = int(val)
+                elif wt == 2 and isinstance(val, (bytes, bytearray)) and len(val) in (12, 16):
+                    try:
+                        unp = struct.unpack_from('<fff', val, 0)
+                        if self._valid_world_pos(*unp):
+                            floats_p = list(unp)
+                            break
+                    except Exception:
+                        pass
+            if len(floats_p) == 3:
+                self._apply_entity_state(eslot if eslot is not None else (self.slot or 0), float(floats_p[0]), float(floats_p[1]), float(floats_p[2]))
+                return
+        self.last_2001_head = f'unparseable cmd={cmd} {buf[:12].hex()}'
+
+def _sync_build_rudp_cmd(key_bytes, mask, cmd_id: int, body: bytes = b'', ack_order=None, order_id=None, reliable: bool = False):
     k = key_bytes[0]
     v80 = (k << 8 | k) & 65535
+    ru, nr = _sync_layouts_from_mask(mask)
     flags = 4 if ack_order is not None else 0
-    nr = _sync_layouts_from_mask(mask)[1]
+    use_ru = bool(reliable or order_id is not None)
+    layout = ru if use_ru else nr
+    so = 1 if use_ru else 0
+    oid = (int(order_id) & 65535) if use_ru else None
     hdr = bytearray([random.choice(AUTO_MOVE_MSG_KEYS) & 255, 0])
-    hdr += _sync_encode_header(nr, 0, int(cmd_id), None, flags, len(body), k, v80)
+    hdr += _sync_encode_header(layout, so, int(cmd_id), oid, flags, len(body), k, v80)
     if ack_order is not None:
         a = ((int(ack_order) & 65535) ^ v80) & 65535
         hdr += bytes([a & 255, a >> 8, k])
@@ -2903,13 +3207,13 @@ def _sync_build_rudp_cmd(key_bytes, mask, cmd_id: int, body: bytes = b'', ack_or
 
 _LIVE_UDP_GAMES = 0
 _GLOBAL_SHARD_LIVE = 0
-_UDP_NEEDED_CMDS = frozenset((1, 2, 3, 100, 101, 117, 130, 330, 411, 790, 877, 1900, 1901, MSG_SYNC_SERVER_TIME, MSG_PLAYER_STATE_SYNC, 20011, 20012, 20038, 2000, 2001, 2012, 2038))
+_UDP_NEEDED_CMDS = frozenset((1, 2, 3, 100, 101, 117, 130, 330, 411, 790, 877, 1267, 1900, 1901, MSG_SYNC_SERVER_TIME, MSG_PLAYER_STATE_SYNC, 20011, 20012, 20014, 20038, 2000, 2001, 2012, 2014, 2038))
 _UDP_ZONE_CAPTURE_CMDS = _UDP_NEEDED_CMDS | frozenset((1267,))
 _UDP_ZONE_INSPECT_CMDS = frozenset((117, 330, 411, 790, 877, 1267))
 CAPTURE_SAFEZONE_PACKETS = False
 _ZONE_CAP_LOGGED = 0
 _UDP_MATCH_END_CMDS = frozenset((4, 5, 103, 407, 3500))
-_UDP_GAME_ACTIVITY_CMDS = frozenset((130, 101, 1900, 1901, MSG_SYNC_SERVER_TIME, MSG_PLAYER_STATE_SYNC, 20011, 20012, 20038, 20003, 20005, 20010, 2001, 2012, 2038, 2003, 2005, 2010))
+_UDP_GAME_ACTIVITY_CMDS = frozenset((130, 101, 1267, 1900, 1901, MSG_SYNC_SERVER_TIME, MSG_PLAYER_STATE_SYNC, 20011, 20012, 20014, 20038, 20003, 20005, 20010, 2001, 2012, 2014, 2038, 2003, 2005, 2010))
 
 def _adaptive_live_count() -> int:
     return max(_LIVE_UDP_GAMES, _GLOBAL_SHARD_LIVE)
@@ -3017,6 +3321,53 @@ async def phase_tick_2000_worker(sock, ip, port, key_bytes, mask, state, stop_ev
     except asyncio.CancelledError:
         pass
 
+def compute_obstacle_detour(pos, server_pos, prev_srv_pos, heading, stall_ticks, detour_until, now, moving=True):
+    pos = [float(pos[0]), float(pos[1]), float(pos[2])]
+    new_prev_srv = prev_srv_pos
+    new_heading = float(heading)
+    new_stall = int(stall_ticks)
+    new_detour_until = float(detour_until)
+    triggered = False
+    jump = False
+    if server_pos is not None:
+        sx, sy, sz = float(server_pos[0]), float(server_pos[1]), float(server_pos[2])
+        srv_err = math.hypot(sx - pos[0], sz - pos[2])
+        if srv_err > 120.0:
+            pos[0] = sx
+            pos[1] = sy
+            pos[2] = sz
+        if moving:
+            if prev_srv_pos is not None:
+                prev_sx = float(prev_srv_pos[0])
+                prev_sz = float(prev_srv_pos[2] if len(prev_srv_pos) >= 3 else prev_srv_pos[1])
+                srv_moved = math.hypot(sx - prev_sx, sz - prev_sz)
+                if srv_moved < 18.0:
+                    new_stall += 1
+                else:
+                    new_stall = 0
+            new_prev_srv = (sx, sz)
+        else:
+            new_stall = 0
+            new_prev_srv = (sx, sz)
+    if moving and now < new_detour_until:
+        jump = True
+    if moving and new_stall >= 3:
+        turn_dir = -1.0 if ((new_stall + int(now * 10)) % 2 == 0) else 1.0
+        new_heading += turn_dir * 1.35
+        new_stall = 0
+        new_detour_until = now + 1.8
+        triggered = True
+        jump = True
+    return {
+        'pos': pos,
+        'prev_srv_pos': new_prev_srv,
+        'heading': new_heading,
+        'stall_ticks': new_stall,
+        'detour_until': new_detour_until,
+        'triggered': triggered,
+        'jump': jump,
+    }
+
 async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, label=''):
     loop = asyncio.get_running_loop()
 
@@ -3042,13 +3393,15 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
             return
     pos = list(state.server_pos)
     seen_seq = state.server_update_seq
+    obst_seen_seq = state.server_update_seq
+    prev_srv_pos = (state.server_pos[0], state.server_pos[2]) if state.server_pos else None
     heading = random.uniform(-math.pi, math.pi)
     anchor = list(pos)
     target = None
     target_set_at = 0.0
     last_send = time.time()
-    prev_pos = list(pos)
     stall_ticks = 0
+    detour_until = 0.0
     tick_counter = 0
     init_logged = False
     last_zone_log = 0.0
@@ -3060,7 +3413,7 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
         cfg = GAMEPLAY_SETTINGS
         mk_cur = getattr(state, 'game_mode', cfg.get('mode', 'cs_rank'))
         is_cs = (mk_cur == 'cs_rank')
-        zone_follow = bool(cfg.get('cs_zone_follow', True) if is_cs else cfg.get('br_zone_follow', False))
+        zone_follow = bool(cfg.get('cs_zone_follow', True) if is_cs else cfg.get('br_zone_follow', True))
         use_homer = bool(cfg.get('cs_homer_skill', True) if is_cs else cfg.get('br_homer_skill', True))
         use_obstacle = bool(cfg.get('cs_obstacle_passthrough', True) if is_cs else cfg.get('br_obstacle_passthrough', True))
         use_orbit = bool(cfg.get('cs_enemy_orbit', False) if is_cs else cfg.get('br_enemy_orbit', True))
@@ -3082,11 +3435,11 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
         ux, uz = (math.sin(heading), math.cos(heading))
         stick = (round(ux * 100), 0.0, round(uz * 100))
 
-        # Plane Unfollow & Eject (cmd 402)
+        # Plane Unfollow & Eject (cmd 402 via reliable RUDP)
         if use_eject and (not state.plane_ejected) and px_state in (2, 3, 4) and (now - state.session_start >= 3.5):
             state.plane_ejected = True
             try:
-                eject_pkt = _sync_build_rudp_cmd(key_bytes, mask, 402, _sync_uleb_encode(int(state.slot or 0)))
+                eject_pkt = _sync_build_rudp_cmd(key_bytes, mask, 402, _sync_uleb_encode(int(state.slot or 0)), order_id=state.next_rudp_order(), reliable=True)
                 res_e = _udp_send(loop, sock, eject_pkt, (ip, port))
                 if res_e is not None:
                     await res_e
@@ -3094,18 +3447,20 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
             except Exception:
                 pass
 
-        # Homer Active Skill (#248) while landed
-        if use_homer and px_state == 0 and (now - state.last_homer_at >= 22.0) and (now - state.session_start >= 8.0):
+        # Homer Active Skill (#248 via reliable RUDP) while landed
+        homer_init_delay = 4.0 if is_cs else 8.0
+        homer_cooldown = 18.0 if is_cs else 22.0
+        if use_homer and px_state == 0 and (now - state.last_homer_at >= homer_cooldown) and (now - state.session_start >= homer_init_delay):
             first_homer = (state.last_homer_at == 0.0)
             state.last_homer_at = now
             try:
                 homer_body = _sync_uleb_encode(5506) + _sync_uleb_encode(int(state.slot or 0))
-                homer_pkt = _sync_build_rudp_cmd(key_bytes, mask, 248, homer_body)
+                homer_pkt = _sync_build_rudp_cmd(key_bytes, mask, 248, homer_body, order_id=state.next_rudp_order(), reliable=True)
                 res_h = _udp_send(loop, sock, homer_pkt, (ip, port))
                 if res_h is not None:
                     await res_h
                 if first_homer:
-                    print_info(f'[SKILL]{label} Homer #248 active')
+                    print_info(f'[SKILL]{label} Homer #248 active (slot={int(state.slot or 0)})')
             except Exception:
                 pass
 
@@ -3127,7 +3482,7 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
                     if ed < best_d:
                         best_d = ed
                         nearest_enemy = (ex, ey, ez)
-            if zone_follow and sz_info and (now - sz_info[3] < 45.0) and math.hypot(sz_info[0] - pos[0], sz_info[1] - pos[2]) > max(140.0, sz_info[2] * 0.45):
+            if zone_follow and sz_info and (now - sz_info[3] < 180.0) and math.hypot(sz_info[0] - pos[0], sz_info[1] - pos[2]) > max(80.0, sz_info[2] * 0.25):
                 ang = random.uniform(-math.pi, math.pi)
                 r_off = min(220.0, sz_info[2] * 0.3)
                 target = (sz_info[0] + math.sin(ang) * r_off, pos[1], sz_info[1] + math.cos(ang) * r_off)
@@ -3153,28 +3508,35 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
                 move_input = (0, 0)
                 vel = (0, 0, 0)
                 pose = 0
+                stall_ticks = 0
             else:
-                want = math.atan2(dx, dz)
-                diff = (want - heading + math.pi) % (2 * math.pi) - math.pi
-                max_turn = math.radians(AUTO_MOVE_TURN_PER_TICK)
-                heading += max(-max_turn, min(max_turn, diff))
+                if now >= detour_until:
+                    want = math.atan2(dx, dz)
+                    diff = (want - heading + math.pi) % (2 * math.pi) - math.pi
+                    max_turn = math.radians(AUTO_MOVE_TURN_PER_TICK)
+                    heading += max(-max_turn, min(max_turn, diff))
+                detour_jump = False
                 if use_obstacle:
-                    moved = math.hypot(pos[0] - prev_pos[0], pos[2] - prev_pos[2])
-                    if moved < 15.0:
-                        stall_ticks += 1
-                    else:
-                        stall_ticks = 0
-                    if stall_ticks >= 4:
-                        heading += random.choice([-1.1, 1.1])
-                        stall_ticks = 0
-                prev_pos = list(pos)
+                    srv_for_obst = None
+                    if state.server_pos is not None and state.server_update_seq != obst_seen_seq:
+                        obst_seen_seq = state.server_update_seq
+                        srv_for_obst = state.server_pos
+                    obst = compute_obstacle_detour(pos, srv_for_obst, prev_srv_pos, heading, stall_ticks, detour_until, now, moving=True)
+                    pos = obst['pos']
+                    prev_srv_pos = obst['prev_srv_pos']
+                    heading = obst['heading']
+                    stall_ticks = obst['stall_ticks']
+                    detour_until = obst['detour_until']
+                    detour_jump = obst['jump']
+                    if obst['triggered']:
+                        target = None
                 ux, uz = (math.sin(heading), math.cos(heading))
                 stick = (ux * 100, 0.0, uz * 100)
                 move_input = (stick[0], stick[2])
                 speed = AUTO_MOVE_RUN_SPEED * random.uniform(0.85, 1.05)
                 step = speed * dt_ms / 100.0
                 vel = (ux * speed, 0, uz * speed)
-                pose = 3 if (use_jump and tick_counter % 14 == 0) else 2
+                pose = 3 if (detour_jump or (use_jump and tick_counter % 14 == 0)) else 2
                 pos[0] += ux * step
                 pos[2] += uz * step
         facing = (math.sin(heading), 0.0, math.cos(heading))
@@ -3268,7 +3630,7 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
             except Exception:
                 pass
             cmd = frame['cmd']
-            if cmd in (20000, 20001, 20011, 20038):
+            if cmd in (20000, 20001, 20011, 20012, 20014, 20038):
                 move_state.sync_time_cmd = 20000
                 move_state.sync_move_cmd = 20001
             if cmd in _UDP_ZONE_INSPECT_CMDS and CAPTURE_SAFEZONE_PACKETS and _ZONE_CAP_LOGGED < 12:
@@ -4307,6 +4669,15 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, curre
                         _lm.pop(_lk, None)
                 await _team_member_leave(uid_str, ts=ts)
             return False
+        if _err_code in (24, 57) and (not _hdr_rf.get(5)):
+            async with ts['lock']:
+                ts['queue_err_code'] = int(_err_code)
+                ts['queue_err_at'] = time.time()
+                ts['queue_acked'] = False
+            _qeev = ts.get('queue_err_event')
+            if _qeev is not None:
+                _qeev.set()
+            return False
         if _sub_cmd == 13:
             # Member left / disbanded notice (05200d): prune left member(s) and restart immediately if searching
             left_any = False
@@ -4912,6 +5283,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     if old_rsev is not None:
                         old_rsev.set()
                     ts['queue_cooldown_at'] = 0.0
+                    ts['queue_err_code'] = None
+                    ts['queue_err_at'] = 0.0
                     ts['pk_code'] = None
                 try:
                     if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
@@ -4924,7 +5297,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 _arev_r = ts.get('all_ready_event')
                 if _arev_r is not None and (not _arev_r.is_set()):
                     try:
-                        await asyncio.wait_for(_arev_r.wait(), timeout=0.45)
+                        await asyncio.wait_for(_arev_r.wait(), timeout=1.0)
                     except asyncio.TimeoutError:
                         pass
                 await asyncio.sleep(0.03)
@@ -4972,7 +5345,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         _arev = ts.get('all_ready_event')
                         if _arev is not None and (not _arev.is_set()):
                             try:
-                                await asyncio.wait_for(_arev.wait(), timeout=0.4)
+                                await asyncio.wait_for(_arev.wait(), timeout=1.2)
                             except asyncio.TimeoutError:
                                 pass
                         await asyncio.sleep(0.05)
@@ -4981,6 +5354,9 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         async with ts['lock']:
                             ts['queue_acked'] = False
                             ts['queue_ack_event'] = asyncio.Event()
+                            ts['queue_err_code'] = None
+                            ts['queue_err_at'] = 0.0
+                            ts['queue_err_event'] = asyncio.Event()
                             ts['pk_code'] = None
                         if not GAMEPLAY_SETTINGS.get('matches_running', True):
                             await asyncio.sleep(1.0)
@@ -4990,7 +5366,15 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             GAMEPLAY_SETTINGS['matches_running'] = False
                             await asyncio.sleep(1.0)
                             continue
-                        _mcfg = get_mode_params(ts.get('game_mode'))
+                        _mkey_g = str(ts.get('game_mode') or GAMEPLAY_SETTINGS.get('mode', 'br_ranked'))
+                        _mcfg = get_mode_params(_mkey_g)
+                        if _mkey_g == 'cs_rank':
+                            try:
+                                _min_lv = min(int((bot_state.accounts.get(_puid) or {}).get('level') or 2) for _puid in ts['peers'].keys())
+                                if _min_lv < 8 and not search_logged:
+                                    print_warning(f'[MODE] Bots are Lv.{_min_lv} — Garena CS Rank requires Lv.8+; switch Mode to BR Rank / BR Classic for Lv.2 bots')
+                            except Exception:
+                                pass
                         sm = start_match_team(int(oid), current_key, current_iv, region=account_region, mode=_mcfg['mode'], match_mode=_mcfg['match_mode'])
                         if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
                             _writer_ref['w'].write(sm)
@@ -5004,7 +5388,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 if ts.get('search_started_at') is None:
                                     ts['search_started_at'] = now_s
                             if not search_logged:
-                                print_info(f"[SEARCH] [{_grp_lbl}] Searching {_mcfg.get('label', 'BR Ranked')} match ({current_search_region}, {req_sz}/{req_sz} squad, {int(MATCH_SEARCH_TIMEOUT)}s timeout)...")
+                                print_info(f"[SEARCH] [{_grp_lbl}] Searching {_mcfg.get('label', 'BR Rank')} match ({current_search_region}, {req_sz}/{req_sz} squad, {int(MATCH_SEARCH_TIMEOUT)}s timeout)...")
                                 search_logged = True
                             try:
                                 for _puid in list(ts['peers'].keys()):
@@ -5057,6 +5441,44 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         except Exception:
                             pass
                     elif not ts.get('queue_acked') and not ts.get('pk_code') and last_start_sent_at > 0.0:
+                        _qerr = ts.get('queue_err_code')
+                        if _qerr in (24, 57):
+                            _qerr_n = int(ts.get('queue_err_retries', 0)) + 1
+                            _mkey_err = str(ts.get('game_mode') or GAMEPLAY_SETTINGS.get('mode', 'br_ranked')).strip().lower()
+                            async with ts['lock']:
+                                ts['queue_err_code'] = None
+                                ts['queue_err_retries'] = _qerr_n
+                            oid_e = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
+                            if _qerr_n == 1:
+                                print_warning(f'[SQUAD] Queue rejected (0518{_qerr:02x}) for {_mkey_err} -> retrying ready + start')
+                                try:
+                                    await _sync_reready_and_start(oid_e)
+                                except Exception:
+                                    pass
+                                if _mkey_err == 'br_classic_squad' and _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
+                                    try:
+                                        await asyncio.sleep(0.15)
+                                        _writer_ref['w'].write(jxe_br_start_match(int(oid_e), current_key, current_iv, region=account_region))
+                                        await _writer_ref['w'].drain()
+                                    except Exception:
+                                        pass
+                                last_start_sent_at = time.time()
+                                continue
+                            elif _mkey_err == 'br_classic_squad' or req_sz == 1:
+                                async with ts['lock']:
+                                    ts['classic_solo_fallback'] = True
+                                    ts['queue_err_retries'] = 0
+                                await _trigger_squad_restart(ts, f'Squad {_mkey_err} rejected (0518{_qerr:02x}) -> switching to direct 03xx queue', rotate_leader=False)
+                                break
+                            else:
+                                if _mkey_err == 'cs_rank':
+                                    print_warning(f'[MODE] CS Rank rejected (0518{_qerr:02x}) — Garena CS Rank requires Lv.8+ & honor>=90; rotating leader & rebuilding squad')
+                                else:
+                                    print_warning(f'[SQUAD] Mode {_mkey_err} rejected (0518{_qerr:02x}) -> rebuilding squad')
+                                async with ts['lock']:
+                                    ts['queue_err_retries'] = 0
+                                await _trigger_squad_restart(ts, f'Queue rejected (0518{_qerr:02x}) -> rebuilding team', rotate_leader=True)
+                                break
                         _cd_at = float(ts.get('queue_cooldown_at', 0.0) or 0.0)
                         _q_age = time.time() - last_start_sent_at
                         if _cd_at > 0.0:
@@ -5269,7 +5691,9 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
             conn_team_active = {'flag': True}
             _req_bots = _resolve_req_bots(ts)
             _req_sz = _resolve_req_team_size(ts)
-            _use_squad = bool(TEAM_MODE)
+            _mkey_init = str(ts.get('game_mode') or GAMEPLAY_SETTINGS.get('mode', 'br_ranked')).strip().lower()
+            _classic_solo = (_mkey_init == 'br_classic_squad' and bool(ts.get('classic_solo_fallback')))
+            _use_squad = bool(TEAM_MODE) and (not _classic_solo) and (_req_sz > 1 or _mkey_init in ('cs_rank', 'lone_wolf'))
             try:
                 if bot_state.is_paused(uid_str) or ts.get('search_stopped'):
                     try:
@@ -5414,9 +5838,10 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     team_coord_task = asyncio.create_task(_team_coordinator(my_epoch, conn_team_active))
                     member_trigger_task = asyncio.create_task(_member_match_trigger(my_epoch, conn_team_active))
                 else:
-                    await start_game_battle_royale(current_search_region, client_version, writer, current_key, current_iv)
+                    _mcfg_solo = get_mode_params(_mkey_init)
+                    await start_game_battle_royale(current_search_region, client_version, writer, current_key, current_iv, mode=_mcfg_solo['mode'], match_mode=_mcfg_solo['match_mode'], map_id=_mcfg_solo['map_id'])
                     _search_started_at['t'] = asyncio.get_running_loop().time()
-                    print_info(f'[SEARCH] Solo BR Ranked searching ({current_search_region})...')
+                    print_info(f"[SEARCH] Solo {_mcfg_solo.get('label', 'BR Ranked')} searching ({current_search_region})...")
                 recv_buf = bytearray()
 
                 async def _read_next_frame():
@@ -5465,6 +5890,11 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         raise ConnectionError('Search stopped restart')
                     if _use_squad and int(ts.get('epoch', 0)) != my_epoch:
                         raise ConnectionError('Squad cycle restart')
+                    _cur_mkey = str(ts.get('game_mode') or GAMEPLAY_SETTINGS.get('mode', 'br_ranked')).strip().lower()
+                    if _cur_mkey != _mkey_init:
+                        if int(ts.get('epoch', 0)) == my_epoch:
+                            await _trigger_squad_restart(ts, f'Mode changed {_mkey_init} -> {_cur_mkey}', rotate_leader=False)
+                        raise ConnectionError('Mode switched restart')
                     play_matches[:] = [m for m in play_matches if not m.done()]
                     active = await _get_match_count(uid_str)
                     if bot_state.is_paused(uid_str):
@@ -5654,7 +6084,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                             elif _f3 is not None and not _f3_ok and _f4 is None:
                                 await asyncio.sleep(0.8)
                                 if writer and (not writer.is_closing()):
-                                    await start_game_battle_royale(current_search_region, client_version, writer, current_key, current_iv)
+                                    _mcfg_solo2 = get_mode_params(_mkey_init)
+                                    await start_game_battle_royale(current_search_region, client_version, writer, current_key, current_iv, mode=_mcfg_solo2['mode'], match_mode=_mcfg_solo2['match_mode'], map_id=_mcfg_solo2['map_id'])
                                     _search_started_at['t'] = asyncio.get_running_loop().time()
                         except Exception:
                             pass
@@ -5729,7 +6160,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                     bot_state.increment_match_started()
                                 except Exception:
                                     pass
-                                _mkey_now = str(ts.get('game_mode') or GAMEPLAY_SETTINGS.get('mode', 'cs_rank'))
+                                _mkey_now = str(ts.get('game_mode') or GAMEPLAY_SETTINGS.get('mode', 'br_ranked'))
                                 if ENABLE_UDP_SHARDING:
                                     new_match = asyncio.create_task(udp_shard_pool.run_match(server_ip_port, thunder, sharma, udp_key, match_code, effective, current_search_region, client_version, current_key, current_iv, match_index=match_index, on_match_complete=trigger_post_match_refresh, bot_uid=uid_str, mode_key=_mkey_now))
                                 else:

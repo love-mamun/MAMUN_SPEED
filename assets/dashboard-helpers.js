@@ -3,7 +3,7 @@
  */
 
 export const GAMEPLAY_DEFAULTS = Object.freeze({
-  mode: "cs_rank",
+  mode: "br_ranked",
   target_matches: 0,
   parallel_matches: 1,
   requeue_delay: 3.0,
@@ -17,7 +17,7 @@ export const GAMEPLAY_DEFAULTS = Object.freeze({
   cs_periodic_jump: false,
   br_plane_unfollow: true,
   br_obstacle_passthrough: true,
-  br_zone_follow: false,
+  br_zone_follow: true,
   br_homer_skill: true,
   br_enemy_orbit: true,
   br_periodic_jump: false,

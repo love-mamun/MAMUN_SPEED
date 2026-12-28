@@ -67,59 +67,48 @@ body{padding-bottom:96px}
   box-shadow:0 20px 50px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.12);
   min-width:0;max-width:100%;
 }
-.buy-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:15px 18px;border-radius:16px;margin-bottom:14px;cursor:pointer;transition:.2s}
+.buy-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:12px;margin-bottom:11px;cursor:pointer;transition:.2s}
 .buy-banner:hover{border-color:rgba(226,192,109,.38)}
-.bb-left{display:flex;align-items:center;gap:12px}
-.bb-ic{width:34px;height:34px;border-radius:10px;background:rgba(226,192,109,.15);color:#e2c06d;display:flex;align-items:center;justify-content:center;font-size:14px}
-.bb-title{font-size:13.5px;font-weight:800;color:#fffbf4}
-.bb-sub{display:flex;align-items:center;gap:12px;font-size:10.5px;color:#b8b4a7;margin-top:3px}
+.bb-left{display:flex;align-items:center;gap:10px;min-width:0}
+.bb-ic{width:28px;height:28px;border-radius:8px;background:rgba(226,192,109,.15);color:#e2c06d;display:flex;align-items:center;justify-content:center;font-size:12px;flex-shrink:0}
+.bb-text{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.bb-title{font-size:12.5px;font-weight:800;color:#fffbf4}
+.bb-sub{display:flex;align-items:center;gap:10px;font-size:10.5px;color:#b8b4a7}
 .bb-sub b{color:#e2c06d;font-weight:800}
-.bb-arrow{color:#9ca396;font-size:12px}
+.bb-arrow{color:#9ca396;font-size:11px;flex-shrink:0}
 
-.card{border-radius:20px;padding:20px;margin-bottom:15px;overflow:hidden}
-.card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:15px;flex-wrap:wrap}
-.card-head-l{display:flex;align-items:center;gap:10px}
-.card-ic{width:32px;height:32px;border-radius:9px;background:rgba(216,207,188,.14);color:#e2c06d;display:flex;align-items:center;justify-content:center;font-size:13px}
-.card-title{font-size:14.5px;font-weight:800;color:#fffbf4;letter-spacing:.2px}
+.card{border-radius:18px;padding:16px;margin-bottom:12px;overflow:hidden}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.card-head-l{display:flex;align-items:center;gap:9px}
+.card-ic{width:30px;height:30px;border-radius:8px;background:rgba(216,207,188,.14);color:#e2c06d;display:flex;align-items:center;justify-content:center;font-size:12.5px}
+.card-title{font-size:14px;font-weight:800;color:#fffbf4;letter-spacing:.2px}
 
 /* Forms */
-.form-grid-4{display:grid;grid-template-columns:1fr 1.25fr 0.85fr 0.85fr;gap:12px;margin-bottom:14px}
-.form-grid-3{display:grid;grid-template-columns:1fr 1.25fr 0.85fr;gap:12px;margin-bottom:14px}
-.form-grid-2{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:14px}
-.field{display:flex;flex-direction:column;gap:6px;min-width:0}
-.field label{margin:0;font-size:10.5px;letter-spacing:.7px;color:#9ea498;font-weight:700;text-transform:uppercase;display:flex;align-items:center;gap:6px}
+.form-grid-4{display:grid;grid-template-columns:1fr 1.25fr 0.85fr 0.85fr;gap:10px;margin-bottom:12px}
+.form-grid-3{display:grid;grid-template-columns:1fr 1.25fr 0.85fr;gap:10px;margin-bottom:12px}
+.form-grid-2{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}
+.field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.field label{margin:0;font-size:10px;letter-spacing:.7px;color:#9ea498;font-weight:700;text-transform:uppercase;display:flex;align-items:center;gap:5px}
 .field input,.field select,.field textarea{
-  width:100%;padding:0 13px;border-radius:10px;
+  width:100%;padding:0 12px;border-radius:10px;
   background:rgba(10,11,9,.56);border:1px solid rgba(255,255,255,.12);
   color:#f5f2eb;font-size:13px;font-weight:500;outline:none;
   box-shadow:inset 0 1px rgba(255,255,255,.05);transition:border-color .18s,box-shadow .18s,background .18s;
 }
-.field input,.field select{height:42px;min-height:42px}
-.field textarea{padding:11px 13px;min-height:92px;resize:vertical;font-family:JetBrains Mono,monospace;font-size:11.5px;line-height:1.5}
+.field input,.field select{height:40px;min-height:40px}
+.field textarea{padding:10px 12px;min-height:86px;resize:vertical;font-family:JetBrains Mono,monospace;font-size:11.5px;line-height:1.5}
 .field select{appearance:none;padding-right:32px;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239ea498' stroke-width='2'><polyline points='6 9 12 15 18 9'/></svg>");background-repeat:no-repeat;background-position:right 12px center}
 .field select option{background:#12130f;color:#f5f2eb}
 .field input::placeholder,.field textarea::placeholder{color:#656b5f}
 .field input:focus,.field select:focus,.field textarea:focus{border-color:rgba(226,192,109,.7);box-shadow:0 0 0 3px rgba(226,192,109,.12);background:rgba(16,18,14,.74)}
 
-/* Steps & Switcher */
-.launch-steps{display:flex;align-items:center;gap:9px;margin:0 0 14px;padding:10px 12px;border:1px solid rgba(255,251,244,.16);border-radius:14px;background:linear-gradient(100deg,rgba(86,84,73,.42),rgba(216,207,188,.1))}
-.launch-step{display:flex;align-items:center;gap:7px;color:#aaa99f;white-space:nowrap}
-.launch-step span{width:24px;height:24px;display:grid;place-items:center;border-radius:50%;border:1px solid rgba(216,207,188,.2);background:rgba(12,13,9,.55);font:700 9px/1 Inter,sans-serif;color:#c4c0b3}
-.launch-step b{font-size:10px;font-weight:750}
-.launch-step.current{color:#fffbf4}
-.launch-step.current span{background:linear-gradient(135deg,#fffbf4,#d8cfbc);color:#11120d;border-color:transparent;box-shadow:0 0 16px rgba(216,207,188,.2)}
-.step-line{height:1px;flex:1;background:linear-gradient(90deg,rgba(216,207,188,.42),rgba(86,84,73,.32));min-width:8px}
-.launch-caption{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 14px;color:#c4c0b3;font-size:11px}
-.launch-caption i{color:#e2c06d}
-
-.seg-tabs{display:inline-flex;gap:5px;padding:4px;border-radius:10px;background:rgba(10,11,9,.6);border:1px solid rgba(255,255,255,.1)}
-.seg-tab{padding:6px 12px;border-radius:7px;border:0;background:transparent;color:#9ca396;font-size:11px;font-weight:750;cursor:pointer;transition:.16s;display:inline-flex;align-items:center;gap:6px}
+.seg-tabs{display:inline-flex;gap:4px;padding:3px;border-radius:9px;background:rgba(10,11,9,.6);border:1px solid rgba(255,255,255,.1)}
+.seg-tab{padding:5px 11px;border-radius:7px;border:0;background:transparent;color:#9ca396;font-size:11px;font-weight:750;cursor:pointer;transition:.16s;display:inline-flex;align-items:center;gap:6px}
 .seg-tab.active{background:linear-gradient(135deg,#ebd086,#cba040);color:#14120b;box-shadow:0 3px 10px rgba(226,192,109,.2)}
 
-.launch-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 13px;border-radius:10px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.08);margin-bottom:14px}
-.launch-footer .lf-note{font-size:11px;color:#9ea498;display:flex;align-items:center;gap:7px}
-.launch-footer .lf-note i{color:#e2c06d}
-.launch-footer .lf-cost{font:700 11px JetBrains Mono,monospace;color:#ecd084;padding:3px 9px;border-radius:6px;background:rgba(226,192,109,.12);border:1px solid rgba(226,192,109,.25)}
+.launch-submit-row{display:flex;align-items:center;gap:10px}
+.launch-cost-pill{flex-shrink:0;height:42px;padding:0 12px;border-radius:10px;background:rgba(226,192,109,.1);border:1px solid rgba(226,192,109,.25);color:#ecd084;font:700 11px JetBrains Mono,monospace;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.launch-submit-row .launch-btn{flex:1;height:42px}
 
 /* Buttons */
 .launch-btn{
@@ -176,7 +165,14 @@ body{padding-bottom:96px}
 .sq-mini-btn:hover{border-color:rgba(226,192,109,.45);color:#fffbf4;background:rgba(255,255,255,.1)}
 .sq-mini-btn.warn{color:#fcd34d;border-color:rgba(251,191,36,.28);background:rgba(251,191,36,.08)}
 .sq-mini-btn.danger{color:#fca5a5;border-color:rgba(248,113,113,.28);background:rgba(248,113,113,.08)}
-.sq-action-strip{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:7px;border-top:1px solid rgba(255,255,255,.07)}
+.sq-actions-wrap{position:relative;display:inline-flex}
+.sq-actions-menu{position:absolute;top:calc(100% + 6px);right:0;min-width:176px;padding:6px;border-radius:12px;background:linear-gradient(155deg,#22231d,#131410);border:1px solid rgba(216,207,188,.22);box-shadow:0 18px 46px rgba(0,0,0,.85);z-index:260;display:none;flex-direction:column;gap:2px}
+.sq-actions-menu.open{display:flex;animation:slideIn .16s}
+.sq-actions-menu button{width:100%;padding:8px 10px;border:0;border-radius:8px;background:transparent;color:#e5e2d7;font-size:11px;font-weight:700;text-align:left;cursor:pointer;display:flex;align-items:center;gap:8px;white-space:nowrap}
+.sq-actions-menu button:hover{background:rgba(255,255,255,.09);color:#fffbf4}
+.sq-actions-menu button.warn{color:#fcd34d}
+.sq-actions-menu button.danger{color:#fca5a5}
+.clan-analytics-wrap{margin-bottom:2px}
 
 .empty-groups{text-align:center;padding:38px 16px;color:#878c80}
 .empty-groups .box{width:52px;height:52px;border-radius:14px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.1);display:inline-flex;align-items:center;justify-content:center;font-size:21px;color:#878c80;margin-bottom:12px}
@@ -490,8 +486,9 @@ button.jxe-pop-btn.ok.danger{background:linear-gradient(135deg,#ef4444,#b91c1c);
 @media(max-width:420px){
   .topbar{padding:9px 11px}.tb-brand{font-size:13px}.tb-pill{padding:5px 8px;font-size:10px}
   .shell{width:calc(100% - 16px);padding:12px 0 100px}
-  .card{padding:15px;border-radius:16px}
-  .launch-steps{gap:4px;padding:8px 7px}.launch-step span{width:22px;height:22px}.launch-step b{font-size:8.5px}
+  .card{padding:14px;border-radius:16px}
+  .launch-submit-row{flex-direction:column;align-items:stretch}
+  .launch-cost-pill{justify-content:center;height:36px}
   .nav-btn{font-size:9px}.nav-btn i{font-size:15px}
 }
 </style>
@@ -526,9 +523,9 @@ button.jxe-pop-btn.ok.danger{background:linear-gradient(135deg,#ef4444,#b91c1c);
         <div class="buy-banner" role="button" tabindex="0" onclick="openBuyCredits()" onkeydown="if(event.key==='Enter')openBuyCredits()">
             <div class="bb-left">
                 <div class="bb-ic"><i class="fa-solid fa-cart-shopping"></i></div>
-                <div>
-                    <div class="bb-title">Buy Credits</div>
-                    <div class="bb-sub"><span><b>Basic</b> $1.00</span><span><b>Premium</b> $20.00</span></div>
+                <div class="bb-text">
+                    <span class="bb-title">Buy Credits</span>
+                    <span class="bb-sub"><span><b>Basic</b> $1.00</span><span><b>Premium</b> $20.00</span></span>
                 </div>
             </div>
             <i class="fa-solid fa-chevron-right bb-arrow"></i>
@@ -536,7 +533,7 @@ button.jxe-pop-btn.ok.danger{background:linear-gradient(135deg,#ef4444,#b91c1c);
 
         <!-- MATCH QUEUE & MODE CONTROL -->
         <div class="card" id="match-control-card">
-            <div class="card-head" style="margin-bottom:12px">
+            <div class="card-head" style="margin-bottom:10px">
                 <div class="card-head-l">
                     <div class="card-ic"><i class="fa-solid fa-crosshairs"></i></div>
                     <div class="card-title">Match Mode &amp; Queue</div>
@@ -545,8 +542,8 @@ button.jxe-pop-btn.ok.danger{background:linear-gradient(135deg,#ef4444,#b91c1c);
             </div>
             <div class="mode-bar-row">
                 <div class="mode-pills" id="mode-pills">
-                    <button type="button" class="mode-pill active" data-mode="cs_rank" onclick="selectMatchMode('cs_rank',this)"><i class="fa-solid fa-shield-halved"></i>CS Rank</button>
-                    <button type="button" class="mode-pill" data-mode="br_ranked" onclick="selectMatchMode('br_ranked',this)"><i class="fa-solid fa-trophy"></i>BR Rank</button>
+                    <button type="button" class="mode-pill" data-mode="cs_rank" onclick="selectMatchMode('cs_rank',this)"><i class="fa-solid fa-shield-halved"></i>CS Rank</button>
+                    <button type="button" class="mode-pill active" data-mode="br_ranked" onclick="selectMatchMode('br_ranked',this)"><i class="fa-solid fa-trophy"></i>BR Rank</button>
                     <button type="button" class="mode-pill" data-mode="br_classic_squad" onclick="selectMatchMode('br_classic_squad',this)"><i class="fa-solid fa-users"></i>BR Classic</button>
                     <button type="button" class="mode-pill" data-mode="lone_wolf" onclick="selectMatchMode('lone_wolf',this)"><i class="fa-solid fa-user-ninja"></i>Lone Wolf</button>
                 </div>
@@ -572,16 +569,6 @@ button.jxe-pop-btn.ok.danger{background:linear-gradient(135deg,#ef4444,#b91c1c);
                     <button type="button" class="seg-tab active" id="lm-tab-auto" onclick="setLaunchMode('auto',this)"><i class="fa-solid fa-wand-magic-sparkles"></i>Auto Guest</button>
                     <button type="button" class="seg-tab" id="lm-tab-import" onclick="setLaunchMode('import',this)"><i class="fa-solid fa-file-import"></i>Import Accounts</button>
                 </div>
-            </div>
-            <div class="launch-steps" aria-label="Guild launch steps">
-                <div class="launch-step current"><span>01</span><b>Guild details</b></div>
-                <i class="step-line"></i>
-                <div class="launch-step"><span>02</span><b>Bot setup</b></div>
-                <i class="step-line"></i>
-                <div class="launch-step"><span>03</span><b>Launch</b></div>
-            </div>
-            <div class="launch-caption">
-                <span><i class="fa-solid fa-sparkles"></i> <span id="launch-cap-text">Choose region, Guild ID, optional name prefix, and squad size.</span></span>
             </div>
 
             <div id="launch-auto-fields">
@@ -641,18 +628,16 @@ button.jxe-pop-btn.ok.danger{background:linear-gradient(135deg,#ef4444,#b91c1c);
                 </div>
             </div>
 
-            <div class="launch-footer">
-                <div class="lf-note"><i class="fa-solid fa-shield-halved"></i><span>Isolated 4-bot squads run independently in parallel.</span></div>
-                <div class="lf-cost">Cost: <span id="g-cost">4 credits</span></div>
+            <div class="launch-submit-row">
+                <div class="launch-cost-pill"><i class="fa-solid fa-coins"></i><span>Cost: <b id="g-cost">4 credits</b></span></div>
+                <button class="launch-btn" id="launch-btn" type="button" onclick="launchPrimaryAction()">
+                    <i class="fa-solid fa-bolt"></i><span id="launch-text">Launch Guild</span>
+                </button>
             </div>
-
-            <button class="launch-btn" id="launch-btn" type="button" onclick="launchPrimaryAction()">
-                <i class="fa-solid fa-bolt"></i><span id="launch-text">Launch Guild</span>
-            </button>
         </div>
 
         <!-- MY GUILDS -->
-        <div class="card">
+        <div class="card" id="my-guilds-card" style="overflow:visible">
             <div class="groups-head">
                 <div class="gh-l">
                     <div class="card-ic"><i class="fa-solid fa-folder-open"></i></div>
@@ -676,14 +661,17 @@ button.jxe-pop-btn.ok.danger{background:linear-gradient(135deg,#ef4444,#b91c1c);
                     <div class="sq-tools">
                         <input class="sq-search" id="sq-search" type="search" placeholder="Search squad / guild..." oninput="applySquadFilter()">
                         <button type="button" class="sq-mini-btn" id="sq-pause-all" onclick="togglePauseAllUser()"><i class="fa-solid fa-pause"></i><span>Pause All</span></button>
+                        <div class="sq-actions-wrap">
+                            <button type="button" class="sq-mini-btn" id="sq-actions-btn" onclick="toggleSqActionsMenu()" aria-haspopup="true" aria-expanded="false"><i class="fa-solid fa-ellipsis-vertical"></i><span>Actions</span><i class="fa-solid fa-chevron-down" style="font-size:9px"></i></button>
+                            <div class="sq-actions-menu" id="sq-actions-menu" role="menu">
+                                <button type="button" onclick="closeSqActionsMenu();refreshHonorAll()"><i class="fa-solid fa-heart-pulse"></i>Refresh Honor</button>
+                                <button type="button" onclick="closeSqActionsMenu();checkAccountBans()"><i class="fa-solid fa-shield-halved"></i>Check Bans</button>
+                                <button type="button" class="warn" onclick="closeSqActionsMenu();deleteLowHonor()"><i class="fa-solid fa-filter-circle-xmark"></i>Delete Honor &lt;90</button>
+                                <button type="button" onclick="closeSqActionsMenu();clearTokenCache()"><i class="fa-solid fa-broom"></i>Clear Cache</button>
+                                <button type="button" class="danger" onclick="closeSqActionsMenu();deleteAllAccounts()"><i class="fa-solid fa-trash-can"></i>Delete All</button>
+                            </div>
+                        </div>
                     </div>
-                </div>
-                <div class="sq-action-strip">
-                    <button type="button" class="sq-mini-btn" onclick="refreshHonorAll()"><i class="fa-solid fa-heart-pulse"></i>Refresh Honor</button>
-                    <button type="button" class="sq-mini-btn" onclick="checkAccountBans()"><i class="fa-solid fa-shield-halved"></i>Check Bans</button>
-                    <button type="button" class="sq-mini-btn warn" onclick="deleteLowHonor()"><i class="fa-solid fa-filter-circle-xmark"></i>Honor &lt;90</button>
-                    <button type="button" class="sq-mini-btn" onclick="clearTokenCache()"><i class="fa-solid fa-broom"></i>Clear Cache</button>
-                    <button type="button" class="sq-mini-btn danger" onclick="deleteAllAccounts()"><i class="fa-solid fa-trash-can"></i>Del All</button>
                 </div>
             </div>
 
@@ -870,7 +858,7 @@ button.jxe-pop-btn.ok.danger{background:linear-gradient(135deg,#ef4444,#b91c1c);
                 </div>
                 <div class="toggle-row">
                     <div><div class="tr-t">BR Safe Zone Follow</div><div class="tr-s">Rotate automatically toward zone</div></div>
-                    <label class="switch"><input type="checkbox" id="st-br-zone"><span class="slider"></span></label>
+                    <label class="switch"><input type="checkbox" id="st-br-zone" checked><span class="slider"></span></label>
                 </div>
                 <div class="toggle-row">
                     <div><div class="tr-t">BR Homer Skill (#248)</div><div class="tr-s">Trigger Homer skill in BR</div></div>
@@ -893,6 +881,39 @@ button.jxe-pop-btn.ok.danger{background:linear-gradient(135deg,#ef4444,#b91c1c);
             <button type="button" class="launch-btn" onclick="saveGameplaySettings()"><i class="fa-solid fa-floppy-disk"></i>Save Engine Settings</button>
         </div>
 
+        <div class="card" id="self-ping-card">
+            <div class="card-head">
+                <div class="card-head-l">
+                    <div class="card-ic"><i class="fa-solid fa-heart-pulse"></i></div>
+                    <div class="card-title">Self-Ping Keep-Alive Service</div>
+                </div>
+                <span class="sq-badge ok" id="sp-status-badge">Active</span>
+            </div>
+            <div class="toggle-grid" style="margin-bottom:12px">
+                <div class="toggle-row">
+                    <div><div class="tr-t">Enable Auto Self-Ping</div><div class="tr-s">Automatically pings /api/ping to keep your instance awake</div></div>
+                    <label class="switch"><input type="checkbox" id="sp-enabled" checked><span class="slider"></span></label>
+                </div>
+            </div>
+            <div class="form-row-2" style="margin-bottom:10px">
+                <div class="field">
+                    <label for="sp-url">Target URL (optional — blank auto-pings local/host)</label>
+                    <input id="sp-url" type="url" placeholder="https://your-service.onrender.com">
+                </div>
+                <div class="field">
+                    <label for="sp-interval">Ping Interval (minutes)</label>
+                    <input id="sp-interval" type="number" min="1" max="60" value="5">
+                </div>
+            </div>
+            <div id="sp-telemetry" style="font-size:12px;color:var(--mut);margin-bottom:12px;line-height:1.45">
+                Waiting for first keep-alive ping...
+            </div>
+            <div class="btn-row">
+                <button type="button" class="launch-btn" onclick="saveSelfPingConfig()"><i class="fa-solid fa-floppy-disk"></i>Save Self-Ping</button>
+                <button type="button" class="launch-btn emerald" id="sp-ping-now-btn" onclick="triggerSelfPingNow()"><i class="fa-solid fa-bolt"></i>Ping Now</button>
+            </div>
+        </div>
+
         <div class="card">
             <div class="card-head">
                 <div class="card-head-l">
@@ -902,7 +923,7 @@ button.jxe-pop-btn.ok.danger{background:linear-gradient(135deg,#ef4444,#b91c1c);
             </div>
             <div class="field" style="margin-bottom:12px">
                 <label>Upload / Paste file.mamun Content</label>
-                <textarea id="mamun-content" placeholder="BRAND_NAME=JXE GLORY&#10;MAX_BOTS=8&#10;KEEP_ALIVE_INTERVAL_MIN=10"></textarea>
+                <textarea id="mamun-content" placeholder="BRAND_NAME=JXE GLORY&#10;MAX_BOTS=8&#10;KEEP_ALIVE_INTERVAL_MIN=5"></textarea>
             </div>
             <div class="btn-row" style="margin-bottom:14px">
                 <button type="button" class="launch-btn" onclick="uploadMamunConfig()"><i class="fa-solid fa-upload"></i>Apply file.mamun</button>
@@ -1111,7 +1132,7 @@ let currentClans = [];
 let currentSquadExport = null;
 let dismissedNotices = new Set();
 let _launchMode = "auto";
-let _activeMatchMode = "cs_rank";
+let _activeMatchMode = "br_ranked";
 let _matchRunning = false;
 let _lastGenerated = null;
 const clanNameCache = new Map();
@@ -1143,7 +1164,7 @@ function switchTab(name, btn){
     if(pg) pg.classList.add("active");
     if(name === "history") loadHistory();
     if(name === "account") loadMe();
-    if(name === "settings") loadGameplaySettings();
+    if(name === "settings"){ loadGameplaySettings(); loadSelfPingStatus(); }
 }
 
 function openTab(name){
@@ -1157,9 +1178,12 @@ function setLaunchMode(mode, btn){
     document.getElementById("lm-tab-import").classList.toggle("active", _launchMode === "import");
     document.getElementById("launch-auto-fields").style.display = _launchMode === "auto" ? "block" : "none";
     document.getElementById("launch-import-fields").style.display = _launchMode === "import" ? "block" : "none";
-    document.getElementById("launch-cap-text").innerText = _launchMode === "auto"
-        ? "Choose region, Guild ID, optional name prefix, and squad size."
-        : "Paste UID:PASS lines, JSON array, or an AURA4 bundle to import and run immediately.";
+    const capEl = document.getElementById("launch-cap-text");
+    if(capEl){
+        capEl.innerText = _launchMode === "auto"
+            ? "Choose region, Guild ID, optional name prefix, and squad size."
+            : "Paste UID:PASS lines, JSON array, or an AURA4 bundle to import and run immediately.";
+    }
     updateLaunchButton();
 }
 
@@ -1265,6 +1289,35 @@ let _loadingBots = false;
 let _squadFilter = "all";
 let _lastStatsData = null;
 let _lastLogs = [];
+const _expandedClanAnalytics = new Set();
+
+function toggleClanAnalytics(cid){
+    const key = String(cid || "");
+    if(_expandedClanAnalytics.has(key)) _expandedClanAnalytics.delete(key);
+    else _expandedClanAnalytics.add(key);
+    const wrap = document.getElementById("slot-analytics-" + key);
+    const isExp = _expandedClanAnalytics.has(key);
+    if(wrap) wrap.style.display = isExp ? "block" : "none";
+    const btn = document.getElementById("ch-analytics-btn-" + key);
+    if(btn){
+        btn.innerHTML = `<i class="fa-solid fa-chart-line"></i>${isExp ? "Hide Analytics" : "Glory &amp; Map"}`;
+    }
+}
+
+function toggleSqActionsMenu(){
+    const m = document.getElementById("sq-actions-menu");
+    const b = document.getElementById("sq-actions-btn");
+    if(!m) return;
+    const next = !m.classList.contains("open");
+    m.classList.toggle("open", next);
+    if(b) b.setAttribute("aria-expanded", next ? "true" : "false");
+}
+function closeSqActionsMenu(){
+    const m = document.getElementById("sq-actions-menu");
+    const b = document.getElementById("sq-actions-btn");
+    if(m) m.classList.remove("open");
+    if(b) b.setAttribute("aria-expanded", "false");
+}
 
 function setSquadFilter(mode, btn){
     _squadFilter = mode || "all";
@@ -1429,10 +1482,13 @@ function renderGroups(teams, accs, logs, statsData){
         let shellHtml = "";
         byClan.forEach((cTeams, cid) => {
             const cKey = escAttr(cid);
-            shellHtml += `<div style="margin-bottom:22px" data-clan-bundle="${cKey}">
+            const isExp = _expandedClanAnalytics.has(String(cid));
+            shellHtml += `<div style="margin-bottom:18px" data-clan-bundle="${cKey}">
                 <div id="slot-hero-${cKey}"></div>
-                <div id="slot-map-${cKey}"></div>
-                <div id="slot-chart-${cKey}"></div>
+                <div class="clan-analytics-wrap" id="slot-analytics-${cKey}" style="display:${isExp ? "block" : "none"}">
+                    <div id="slot-map-${cKey}"></div>
+                    <div id="slot-chart-${cKey}"></div>
+                </div>
                 <div class="gc-cards-grid" id="slot-cards-${cKey}"></div>
             </div>`;
         });
@@ -1442,6 +1498,8 @@ function renderGroups(teams, accs, logs, statsData){
     byClan.forEach((clanTeams, cid) => {
         const parts = renderClanBundleParts(cid, clanTeams, accs, logs, statsData);
         _patchSlot(document.getElementById("slot-hero-" + cid), parts.hero);
+        const analyticsWrap = document.getElementById("slot-analytics-" + cid);
+        if(analyticsWrap) analyticsWrap.style.display = _expandedClanAnalytics.has(String(cid)) ? "block" : "none";
         const mapEl = document.getElementById("slot-map-" + cid);
         if (mapEl && mapEl._mapSig !== parts.mapSig) {
             mapEl._mapSig = parts.mapSig;
@@ -1597,6 +1655,7 @@ function renderClanBundleParts(cid, clanTeams, accs, logs, statsData){
                         <div class="ch-actions">
                             <button type="button" class="ch-sync-btn" onclick="refreshClanLive('${escAttr(cid)}','${escAttr(region)}',this)"><i class="fa-solid fa-arrows-rotate"></i>Sync Guild Info</button>
                             <button type="button" class="ch-sync-btn" onclick="resetClanBaseline('${escAttr(cid)}','${escAttr(region)}')"><i class="fa-solid fa-flag-checkered"></i>Reset Start</button>
+                            <button type="button" class="ch-sync-btn" id="ch-analytics-btn-${escAttr(cid)}" onclick="toggleClanAnalytics('${escAttr(cid)}')"><i class="fa-solid fa-chart-line"></i>${_expandedClanAnalytics.has(String(cid)) ? "Hide Analytics" : "Glory &amp; Map"}</button>
                             <span class="ch-sync-meta">${esc(syncTimeStr)}</span>
                         </div>
                     </div>
@@ -1645,7 +1704,7 @@ function renderGuildCard(team, accs, logs){
     const clanId = String(team.clan_id || team.guild_id || "");
     const groupId = String(team.group_id || clanId);
     const region = String(team.region || "BD").toUpperCase();
-    const gmKey = String(team.game_mode || _activeMatchMode || "cs_rank");
+    const gmKey = String(team.game_mode || _activeMatchMode || "br_ranked");
     const gmLabel = MODE_LABELS[gmKey] || gmKey.toUpperCase();
     const botIds = new Set([...(team.uids||[]).map(String), ...(team.account_ids||[]).map(String), ...((team.accounts||[]).map(a=>String(a.uid||a.account_id||"")))]);
     const accById = {};
@@ -2255,13 +2314,98 @@ async function saveGameplaySettings(){
     }catch(e){ toast("Network error", "error"); }
 }
 
+function _renderSelfPingStatus(sp){
+    if(!sp) return;
+    const en = document.getElementById("sp-enabled");
+    const urlEl = document.getElementById("sp-url");
+    const intEl = document.getElementById("sp-interval");
+    const badge = document.getElementById("sp-status-badge");
+    const tel = document.getElementById("sp-telemetry");
+    if(en) en.checked = Boolean(sp.enabled);
+    if(urlEl) urlEl.value = sp.keep_alive_url || "";
+    if(intEl) intEl.value = sp.interval_min || 5;
+    if(badge){
+        if(!sp.enabled){
+            badge.className = "sq-badge warn";
+            badge.innerText = "Paused";
+        } else if(sp.last_ping_ok === false){
+            badge.className = "sq-badge err";
+            badge.innerText = `HTTP ${sp.last_status || "ERR"}`;
+        } else if(sp.last_ping_ok === true){
+            badge.className = "sq-badge ok";
+            badge.innerText = `HTTP ${sp.last_status || 200} · ${sp.last_latency_ms || 1}ms`;
+        } else {
+            badge.className = "sq-badge ok";
+            badge.innerText = "Active";
+        }
+    }
+    if(tel){
+        const when = sp.last_ping_at ? new Date(sp.last_ping_at * 1000).toLocaleTimeString() : "Pending";
+        const errPart = sp.last_error ? ` · Err: ${esc(sp.last_error)}` : "";
+        tel.innerHTML = `Target: <b>${esc(sp.effective_url || "/api/ping")}</b> · Every <b>${sp.interval_min || 5}m</b> · Pings: <b>${sp.ping_count || 0}</b> (Fail: ${sp.fail_count || 0}) · Last: <b>${esc(when)}</b>${errPart}`;
+    }
+}
+
+async function loadSelfPingStatus(){
+    try{
+        const r = await fetch("/api/self_ping");
+        const d = await r.json();
+        if(d.ok && d.self_ping) _renderSelfPingStatus(d.self_ping);
+    }catch(e){}
+}
+
+async function saveSelfPingConfig(){
+    const enabled = Boolean(document.getElementById("sp-enabled")?.checked);
+    const keep_alive_url = (document.getElementById("sp-url")?.value || "").trim();
+    const interval_min = Number(document.getElementById("sp-interval")?.value || 5);
+    try{
+        const r = await fetch("/api/self_ping", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({enabled, keep_alive_url, interval_min})
+        });
+        const d = await r.json();
+        if(d.ok){
+            _renderSelfPingStatus(d.self_ping);
+            toast("Self-ping settings saved", "success");
+        } else {
+            toast(d.error || "Save failed", "error");
+        }
+    }catch(e){ toast("Network error", "error"); }
+}
+
+async function triggerSelfPingNow(){
+    const btn = document.getElementById("sp-ping-now-btn");
+    if(btn) btn.disabled = true;
+    try{
+        const r = await fetch("/api/self_ping", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({action: "ping_now"})
+        });
+        const d = await r.json();
+        if(d.ok){
+            _renderSelfPingStatus(d.self_ping);
+            const pr = d.ping_result || {};
+            toast(pr.ok ? `Self-ping OK (${pr.status} in ${pr.latency_ms}ms)` : `Ping failed: ${pr.error || pr.status}`, pr.ok ? "success" : "error");
+        } else {
+            toast(d.error || "Ping failed", "error");
+        }
+    }catch(e){ toast("Network error", "error"); }
+    finally{ if(btn) btn.disabled = false; }
+}
+
 async function uploadMamunConfig(){
     const content = document.getElementById("mamun-content").value.trim();
     if(!content){ toast("Paste file.mamun content first", "error"); return; }
     try{
         const r = await fetch("/api/settings/upload", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({content, filename:"file.mamun"})});
         const d = await r.json();
-        if(d.ok){ toast(`Applied: ${(d.applied||[]).join(", ")}`, "success"); loadMe(); }
+        if(d.ok){
+            toast(`Applied: ${(d.applied||[]).join(", ")}`, "success");
+            loadMe();
+            if(d.self_ping) _renderSelfPingStatus(d.self_ping);
+        }
         else toast(d.error || "Failed", "error");
     }catch(e){ toast("Network error", "error"); }
 }
@@ -2269,7 +2413,11 @@ function downloadMamunTemplate(){ location.href = "/api/settings/template"; }
 async function resetMamunConfig(){
     const r = await fetch("/api/settings/reset", {method:"POST"});
     const d = await r.json();
-    if(d.ok){ toast("Runtime overrides reset", "info"); loadMe(); }
+    if(d.ok){
+        toast("Runtime overrides reset", "info");
+        loadMe();
+        if(d.self_ping) _renderSelfPingStatus(d.self_ping);
+    }
 }
 function exportBackupJson(){ location.href = "/api/backup/export"; }
 async function importBackupFile(input){
@@ -2332,6 +2480,7 @@ function closeAvatarMenu(){ document.getElementById("avatar-menu").classList.rem
 document.addEventListener("click", e => {
     const m = document.getElementById("avatar-menu");
     if(m && !e.target.closest("#avatar-menu") && !e.target.closest("#tb-avatar")) m.classList.remove("active");
+    if(!e.target.closest(".sq-actions-wrap")) closeSqActionsMenu();
 });
 
 function openBuyCredits(){ document.getElementById("buy-credits-bg").classList.add("active"); }

@@ -29,16 +29,18 @@ test("normalizeGameplaySettings clamps bounds and applies defaults", () => {
 });
 
 test("applyGameplayPreset handles cs_100 and reset cleanly", () => {
-  const cs = applyGameplayPreset({ cs_zone_follow: false, br_zone_follow: true }, "cs_100");
+  assert.equal(GAMEPLAY_DEFAULTS.br_zone_follow, true);
+  const cs = applyGameplayPreset({ cs_zone_follow: false, br_zone_follow: false }, "cs_100");
   assert.equal(cs.mode, "cs_rank");
   assert.equal(cs.cs_zone_follow, true);
   assert.equal(cs.cs_homer_skill, true);
   assert.equal(cs.cs_obstacle_passthrough, true);
   assert.equal(cs.cs_enemy_orbit, false);
-  assert.equal(cs.br_zone_follow, true);
+  assert.equal(cs.br_zone_follow, false);
 
   const reset = applyGameplayPreset(cs, "reset");
   assert.deepEqual(reset, GAMEPLAY_DEFAULTS);
+  assert.equal(reset.br_zone_follow, true);
 });
 
 test("formatMatchTarget returns Unlimited for 0 and formatted label for numbers", () => {

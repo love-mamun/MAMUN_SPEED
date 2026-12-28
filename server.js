@@ -26,7 +26,7 @@ const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
 let adminPasswordHash = hashPassword(ADMIN_PASSWORD || "JXE");
 const DEFAULT_BRAND = "JXE GLORY";
 const DEFAULT_MAX_BOTS = 8;
-const DEFAULT_PING_MIN = 10;
+const DEFAULT_PING_MIN = 5;
 
 function sanitizeBrand(raw) {
   return String(raw || DEFAULT_BRAND).replace(/[\r\n\t<>"'`\\]+/g, " ").trim().slice(0, 36) || DEFAULT_BRAND;
@@ -76,19 +76,27 @@ const MAX_HISTORY_POINTS = 40;
 const SESSION_TTL_SECONDS = 86400;
 const VALID_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 
-const rawKeepAliveEnv = validatePublicHttpUrl(process.env.KEEP_ALIVE_URL || process.env.RENDER_EXTERNAL_URL || "");
+const rawKeepAliveEnv = validatePublicHttpUrl(
+  process.env.KEEP_ALIVE_URL || process.env.RENDER_EXTERNAL_URL || process.env.APP_URL || ""
+);
 let KEEP_ALIVE_URL = rawKeepAliveEnv && rawKeepAliveEnv !== null ? rawKeepAliveEnv : "";
 const rawPingMin = Number.parseInt(process.env.KEEP_ALIVE_INTERVAL_MIN || String(DEFAULT_PING_MIN), 10);
 let KEEP_ALIVE_INTERVAL_MIN = Number.isFinite(rawPingMin) ? Math.max(1, Math.min(60, rawPingMin)) : DEFAULT_PING_MIN;
+let selfPingEnabled = !/^(0|false|no|off)$/i.test(String(process.env.SELF_PING_ENABLED || "true").trim());
 let AUTO_JOIN_CLAN_ID = /^\d{4,20}$/.test(String(process.env.AUTO_JOIN_CLAN_ID || "").trim())
   ? String(process.env.AUTO_JOIN_CLAN_ID).trim()
   : "";
 let selfPingTimer = null;
+let selfPingInitTimer = null;
 let runtimeConfigLoadedAt = 0;
 let runtimeConfigSource = "";
 let lastPingAt = 0;
 let lastPingOk = null;
 let lastPingStatus = 0;
+let lastPingLatencyMs = 0;
+let lastPingError = "";
+let pingCount = 0;
+let failCount = 0;
 const deletedSnapshots = new Map(); // undoToken -> { teams, accounts, expiresAt }
 
 const REGION_LANG = {
@@ -321,6 +329,26 @@ function parseMamunConfig(rawText) {
   return out;
 }
 
+function getEffectiveSelfPingUrl() {
+  return KEEP_ALIVE_URL ? `${KEEP_ALIVE_URL}/api/ping` : `http://127.0.0.1:${PORT}/api/ping`;
+}
+
+function getSelfPingSnapshot() {
+  return {
+    enabled: selfPingEnabled,
+    keep_alive_url: KEEP_ALIVE_URL,
+    effective_url: getEffectiveSelfPingUrl(),
+    interval_min: KEEP_ALIVE_INTERVAL_MIN,
+    ping_count: pingCount,
+    fail_count: failCount,
+    last_ping_at: lastPingAt,
+    last_ping_ok: lastPingOk,
+    last_status: lastPingStatus,
+    last_latency_ms: lastPingLatencyMs,
+    last_error: lastPingError,
+  };
+}
+
 function getPublicSettings() {
   return {
     brand_name: BRAND_NAME,
@@ -328,7 +356,8 @@ function getPublicSettings() {
     keep_alive_url: KEEP_ALIVE_URL,
     keep_alive_interval_min: KEEP_ALIVE_INTERVAL_MIN,
     auto_join_clan_id: AUTO_JOIN_CLAN_ID,
-    self_ping_enabled: Boolean(KEEP_ALIVE_URL),
+    self_ping_enabled: selfPingEnabled,
+    effective_ping_url: getEffectiveSelfPingUrl(),
     admin_password_source: adminPasswordSource(),
     last_upload_at: runtimeConfigLoadedAt,
     last_upload_file: runtimeConfigSource,
@@ -343,7 +372,7 @@ function applySettingsMap(rawMap, sourceLabel) {
     const key = String(k || "").trim().toUpperCase();
     const val = String(rawV ?? "").trim();
     if (!key) continue;
-    if (key === "KEEP_ALIVE_URL" || key === "RENDER_EXTERNAL_URL") {
+    if (key === "KEEP_ALIVE_URL" || key === "RENDER_EXTERNAL_URL" || key === "APP_URL") {
       if (!val) {
         KEEP_ALIVE_URL = "";
         pingChanged = true;
@@ -357,6 +386,10 @@ function applySettingsMap(rawMap, sourceLabel) {
           applied.push("KEEP_ALIVE_URL");
         }
       }
+    } else if (key === "SELF_PING_ENABLED") {
+      selfPingEnabled = /^(1|true|yes|on)$/i.test(val);
+      pingChanged = true;
+      applied.push("SELF_PING_ENABLED");
     } else if (key === "KEEP_ALIVE_INTERVAL_MIN") {
       const n = Number.parseInt(val, 10);
       if (Number.isFinite(n)) {
@@ -969,11 +1002,16 @@ app.get("/api/ping", (_req, res) => {
     squads: teams.size,
     memory_mb: Math.round((mem.heapUsed / 1024 / 1024) * 10) / 10,
     rss_mb: Math.round((mem.rss / 1024 / 1024) * 10) / 10,
-    self_ping_enabled: Boolean(KEEP_ALIVE_URL),
+    self_ping_enabled: selfPingEnabled,
+    effective_ping_url: getEffectiveSelfPingUrl(),
     keep_alive_interval_min: KEEP_ALIVE_INTERVAL_MIN,
+    ping_count: pingCount,
+    fail_count: failCount,
     last_ping_at: lastPingAt,
     last_ping_ok: lastPingOk,
     last_ping_status: lastPingStatus,
+    last_ping_latency_ms: lastPingLatencyMs,
+    last_ping_error: lastPingError,
   });
 });
 
@@ -1850,7 +1888,60 @@ app.post("/api/backup/import", requireAdmin, (req, res) => {
 
 // Runtime settings & file.mamun upload/template APIs
 app.get("/api/settings", requireAdmin, (_req, res) => {
-  return res.json({ ok: true, settings: getPublicSettings() });
+  return res.json({ ok: true, settings: getPublicSettings(), self_ping: getSelfPingSnapshot() });
+});
+
+app.get("/api/self_ping", requireAdmin, (_req, res) => {
+  return res.json({ ok: true, self_ping: getSelfPingSnapshot() });
+});
+
+app.post("/api/self_ping", requireAdmin, async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const action = String(body.action || "").trim().toLowerCase();
+    let changed = false;
+    if (typeof body.enabled === "boolean") {
+      selfPingEnabled = body.enabled;
+      changed = true;
+    }
+    if ("keep_alive_url" in body || "url" in body) {
+      const rawUrl = String("keep_alive_url" in body ? body.keep_alive_url : body.url || "").trim();
+      if (!rawUrl) {
+        KEEP_ALIVE_URL = "";
+        changed = true;
+      } else {
+        const clean = validatePublicHttpUrl(rawUrl);
+        if (clean === null) {
+          return res.status(400).json({ ok: false, error: "Invalid keep-alive URL (must be public http:// or https://)" });
+        }
+        KEEP_ALIVE_URL = clean;
+        changed = true;
+      }
+    }
+    if ("interval_min" in body || "keep_alive_interval_min" in body) {
+      const rawMin = "interval_min" in body ? body.interval_min : body.keep_alive_interval_min;
+      const n = Number.parseInt(String(rawMin || ""), 10);
+      if (!Number.isFinite(n) || n < 1 || n > 60) {
+        return res.status(400).json({ ok: false, error: "Ping interval must be between 1 and 60 minutes." });
+      }
+      KEEP_ALIVE_INTERVAL_MIN = n;
+      changed = true;
+    }
+    if (changed) {
+      startSelfPing();
+      addLog(
+        `[SELF-PING] ${selfPingEnabled ? "Enabled" : "Disabled"} -> ${getEffectiveSelfPingUrl()} (${KEEP_ALIVE_INTERVAL_MIN}m)`,
+        "info"
+      );
+    }
+    let pingResult = null;
+    if (action === "ping_now") {
+      pingResult = await executeSelfPingOnce();
+    }
+    return res.json({ ok: true, ping_result: pingResult, self_ping: getSelfPingSnapshot() });
+  } catch (e) {
+    return res.status(500).json({ ok: false, error: e?.message || "Self-ping update failed" });
+  }
 });
 
 app.post("/api/settings/upload", requireAdmin, (req, res) => {
@@ -1874,7 +1965,7 @@ app.post("/api/settings/upload", requireAdmin, (req, res) => {
       return res.status(400).json({ ok: false, error: "No valid keys found in file.mamun." });
     }
     addLog(`[SETTINGS] Loaded ${applied.length} setting(s) from ${runtimeConfigSource || sourceLabel}.`, "info");
-    return res.json({ ok: true, applied, skipped, settings: getPublicSettings() });
+    return res.json({ ok: true, applied, skipped, settings: getPublicSettings(), self_ping: getSelfPingSnapshot() });
   } catch (e) {
     return res.status(400).json({ ok: false, error: e?.message || "Invalid file.mamun format." });
   }
@@ -1888,6 +1979,7 @@ app.get("/api/settings/template", requireAdmin, (_req, res) => {
     `MAX_BOTS=${MAX_BOTS_PER_INSTANCE}`,
     `KEEP_ALIVE_URL=${KEEP_ALIVE_URL}`,
     `KEEP_ALIVE_INTERVAL_MIN=${KEEP_ALIVE_INTERVAL_MIN}`,
+    `SELF_PING_ENABLED=${selfPingEnabled ? "true" : "false"}`,
     `AUTO_JOIN_CLAN_ID=${AUTO_JOIN_CLAN_ID}`,
     "# Optional: uncomment to update admin password (stored as scrypt hash only)",
     "# ADMIN_PASSWORD=",
@@ -1903,10 +1995,11 @@ app.post("/api/settings/reset", requireAdmin, (_req, res) => {
   BRAND_SLUG = makeBrandSlug(BRAND_NAME);
   const envMax = Number.parseInt(process.env.MAX_BOTS || String(DEFAULT_MAX_BOTS), 10);
   MAX_BOTS_PER_INSTANCE = Number.isFinite(envMax) ? Math.max(1, Math.min(32, envMax)) : DEFAULT_MAX_BOTS;
-  const envUrl = validatePublicHttpUrl(process.env.KEEP_ALIVE_URL || process.env.RENDER_EXTERNAL_URL || "");
+  const envUrl = validatePublicHttpUrl(process.env.KEEP_ALIVE_URL || process.env.RENDER_EXTERNAL_URL || process.env.APP_URL || "");
   KEEP_ALIVE_URL = envUrl && envUrl !== null ? envUrl : "";
   const envMin = Number.parseInt(process.env.KEEP_ALIVE_INTERVAL_MIN || String(DEFAULT_PING_MIN), 10);
   KEEP_ALIVE_INTERVAL_MIN = Number.isFinite(envMin) ? Math.max(1, Math.min(60, envMin)) : DEFAULT_PING_MIN;
+  selfPingEnabled = !/^(0|false|no|off)$/i.test(String(process.env.SELF_PING_ENABLED || "true").trim());
   AUTO_JOIN_CLAN_ID = /^\d{4,20}$/.test(String(process.env.AUTO_JOIN_CLAN_ID || "").trim())
     ? String(process.env.AUTO_JOIN_CLAN_ID).trim()
     : "";
@@ -1914,7 +2007,7 @@ app.post("/api/settings/reset", requireAdmin, (_req, res) => {
   runtimeConfigSource = "";
   startSelfPing();
   addLog("[SETTINGS] Reset runtime overrides to fixed defaults.", "info");
-  return res.json({ ok: true, settings: getPublicSettings() });
+  return res.json({ ok: true, settings: getPublicSettings(), self_ping: getSelfPingSnapshot() });
 });
 
 // Level Up (Battle Royale & CS Ranked mode switching & level tracking)
@@ -2424,29 +2517,55 @@ app.use((err, _req, res, _next) => {
   return res.status(500).json({ ok: false, error: "Internal server error" });
 });
 
+async function executeSelfPingOnce() {
+  const target = getEffectiveSelfPingUrl();
+  const t0 = Date.now();
+  try {
+    const r = await fetch(target, { signal: AbortSignal.timeout(10000) });
+    lastPingAt = Math.floor(Date.now() / 1000);
+    lastPingOk = r.ok;
+    lastPingStatus = r.status;
+    lastPingLatencyMs = Math.max(1, Date.now() - t0);
+    lastPingError = r.ok ? "" : `HTTP ${r.status}`;
+    pingCount += 1;
+    if (!r.ok) failCount += 1;
+    return { ok: r.ok, status: r.status, latency_ms: lastPingLatencyMs, error: lastPingError, target };
+  } catch (err) {
+    lastPingAt = Math.floor(Date.now() / 1000);
+    lastPingOk = false;
+    lastPingStatus = 0;
+    lastPingLatencyMs = Math.max(1, Date.now() - t0);
+    lastPingError = String(err?.message || "Request failed").slice(0, 160);
+    pingCount += 1;
+    failCount += 1;
+    return { ok: false, status: 0, latency_ms: lastPingLatencyMs, error: lastPingError, target };
+  }
+}
+
 function startSelfPing() {
   if (selfPingTimer) {
     clearInterval(selfPingTimer);
     selfPingTimer = null;
   }
-  if (!KEEP_ALIVE_URL) return;
-  const target = `${KEEP_ALIVE_URL}/api/ping`;
+  if (selfPingInitTimer) {
+    clearTimeout(selfPingInitTimer);
+    selfPingInitTimer = null;
+  }
+  if (!selfPingEnabled) {
+    console.log("[AURA FFX] Self-ping disabled.");
+    return;
+  }
+  const target = getEffectiveSelfPingUrl();
   const intervalMs = KEEP_ALIVE_INTERVAL_MIN * 60 * 1000;
-  const ping = async () => {
-    try {
-      const r = await fetch(target, { signal: AbortSignal.timeout(10000) });
-      lastPingAt = Math.floor(Date.now() / 1000);
-      lastPingOk = r.ok;
-      lastPingStatus = r.status;
-    } catch {
-      lastPingAt = Math.floor(Date.now() / 1000);
-      lastPingOk = false;
-      lastPingStatus = 0;
-    }
-  };
-  selfPingTimer = setInterval(ping, intervalMs);
+  selfPingInitTimer = setTimeout(() => {
+    executeSelfPingOnce().catch(() => {});
+  }, 1500);
+  if (typeof selfPingInitTimer.unref === "function") selfPingInitTimer.unref();
+  selfPingTimer = setInterval(() => {
+    executeSelfPingOnce().catch(() => {});
+  }, intervalMs);
   if (typeof selfPingTimer.unref === "function") selfPingTimer.unref();
-  console.log(`[AURA FFX] Self-ping enabled -> ${target} every ${KEEP_ALIVE_INTERVAL_MIN}m`);
+  console.log(`[AURA FFX] Self-ping active -> ${target} every ${KEEP_ALIVE_INTERVAL_MIN}m`);
 }
 
 const AUTO_RESTART_INTERVAL_MS = 100 * 60 * 1000; // 1h 40m server-side only
@@ -2493,6 +2612,7 @@ const server = app.listen(PORT, HOST, () => {
 for (const sig of ["SIGTERM", "SIGINT"]) {
   process.on(sig, () => {
     if (selfPingTimer) clearInterval(selfPingTimer);
+    if (selfPingInitTimer) clearTimeout(selfPingInitTimer);
     if (autoRestartTimer) clearInterval(autoRestartTimer);
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 5000).unref();
