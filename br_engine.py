@@ -1561,11 +1561,7 @@ def accept_team_invite(target_uid, group_id, key, iv, region='BD', game_version=
 def start_match_team(account_id, key, iv, region='BD', mode=1, match_mode=1):
     cmd = _sq_prefix('05', region)
     reg = str(region).upper() if region else 'BD'
-    inner = {1: int(account_id), 3: int(mode), 4: 3, 7: {1: 'IDC1', 2: 410, 3: reg}}
-    if int(match_mode) != 0:
-        inner[8] = int(match_mode)
-        inner[13] = int(match_mode)
-        inner[14] = int(match_mode)
+    inner = {1: int(account_id), 3: int(mode), 4: 3, 7: {1: 'IDC1', 2: 410, 3: reg}, 8: int(match_mode), 13: int(match_mode), 14: int(match_mode)}
     return create_packet(create_proto({1: 9, 2: inner}).hex(), cmd, key, iv)
 
 def ready_for_game(uid, key, iv, region='BD'):

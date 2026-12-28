@@ -195,9 +195,9 @@ class EngineFixesTests(unittest.TestCase):
 
         classic_inner = captured[0][2]
         self.assertEqual(classic_inner[3], 1)
-        self.assertNotIn(8, classic_inner)
-        self.assertNotIn(13, classic_inner)
-        self.assertNotIn(14, classic_inner)
+        self.assertEqual(classic_inner[8], 0)
+        self.assertEqual(classic_inner[13], 0)
+        self.assertEqual(classic_inner[14], 0)
 
         cs_inner = captured[1][2]
         self.assertEqual(cs_inner[3], 6)
