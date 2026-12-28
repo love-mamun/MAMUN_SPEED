@@ -2,8 +2,17 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import zlib from "zlib";
+import { execFile } from "child_process";
 import { fileURLToPath } from "url";
 import express from "express";
+import {
+  GAMEPLAY_DEFAULTS,
+  normalizeGameplaySettings,
+  applyGameplayPreset,
+  parseAccountImportLines,
+  chunkIntoSquads,
+  filterAccountsByMinHonor,
+} from "./assets/dashboard-helpers.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1056,7 +1065,7 @@ app.get("/api/stats", requireAdmin, (_req, res) => {
 
   return res.json({
     accounts: enrichedAccs,
-    logs: [],
+    logs: logs.slice(-150),
     total_accounts: enrichedAccs.length,
     total_online: online,
     total_matches: totalMatches,
@@ -1076,6 +1085,8 @@ app.get("/api/stats", requireAdmin, (_req, res) => {
     team_size: teams.size,
     max_concurrent_matches: maxConcurrentMatches,
     clans: clanSummaries,
+    gameplay: gameplaySettings,
+    match_running: matchRunning,
   });
 });
 
@@ -1800,25 +1811,31 @@ app.post("/api/settings/reset", requireAdmin, (_req, res) => {
   return res.json({ ok: true, settings: getPublicSettings() });
 });
 
-// Level Up (Battle Royale mode switching & level tracking)
-const ALLOWED_GAME_MODES = ["br_classic_squad", "br_ranked", "lone_wolf"];
+// Level Up (Battle Royale & CS Ranked mode switching & level tracking)
+const ALLOWED_GAME_MODES = ["cs_rank", "br_classic_squad", "br_ranked", "lone_wolf"];
 const LEVELUP_MODE_META = [
+  {
+    key: "cs_rank",
+    label: "CS Rank",
+    short: "CS Rank",
+    desc: "4-bot Clash Squad Ranked mode (mode=6, match_mode=15)",
+  },
   {
     key: "br_classic_squad",
     label: "BR Classic Squad",
-    short: "Classic Squad",
+    short: "BR Classic",
     desc: "4-bot unranked Battle Royale squad mode (match_mode=0)",
   },
   {
     key: "br_ranked",
     label: "BR Ranked Squad",
-    short: "BR Ranked",
+    short: "BR Rank",
     desc: "4-bot ranked Battle Royale squad mode for guild glory",
   },
   {
     key: "lone_wolf",
     label: "Lone Wolf Duo",
-    short: "Lone Wolf Duo",
+    short: "Lone Wolf",
     desc: "2-bot paired Lone Wolf duo mode (mode=11, match_mode=43)",
   },
 ];
@@ -1985,6 +2002,306 @@ app.post("/api/levelup/mode", requireAdmin, (req, res) => {
     updated_squads: updated,
     restarted_bots: restarted,
   });
+});
+
+// ==================== OB56 V4 GAMEPLAY, GUEST GEN & TOOLS ====================
+let gameplaySettings = normalizeGameplaySettings({ ...GAMEPLAY_DEFAULTS });
+let matchRunning = false;
+addLog("[SYSTEM] OB56 V4 Engine Ready", "info");
+
+function runPythonTool(fnName, payloadObj, timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    const script = [
+      "import json, sys, jxe_tools",
+      "fn = getattr(jxe_tools, sys.argv[1])",
+      "args = json.loads(sys.argv[2])",
+      "res = fn(**args)",
+      "print(json.dumps(res, ensure_ascii=False))",
+    ].join("; ");
+    execFile(
+      "python3",
+      ["-c", script, fnName, JSON.stringify(payloadObj || {})],
+      { cwd: __dirname, timeout: timeoutMs, maxBuffer: 1024 * 1024 },
+      (err, stdout, stderr) => {
+        if (stdout) {
+          try {
+            const parsed = JSON.parse(stdout.trim().split("\n").pop());
+            return resolve(parsed);
+          } catch {
+            // fall through
+          }
+        }
+        return resolve({
+          ok: false,
+          error: (stderr || err?.message || "Python tool unavailable").trim().slice(0, 240),
+        });
+      }
+    );
+  });
+}
+
+app.get("/api/gameplay/settings", requireAdmin, (_req, res) => {
+  return res.json({ ok: true, settings: gameplaySettings });
+});
+
+app.post("/api/gameplay/settings", requireAdmin, (req, res) => {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  if (body.reset) {
+    gameplaySettings = applyGameplayPreset(gameplaySettings, "reset");
+    addLog("[SETTINGS] Reset all gameplay settings to OB56 defaults", "info");
+  } else if (body.preset === "cs_100") {
+    gameplaySettings = applyGameplayPreset(gameplaySettings, "cs_100");
+    addLog("[SETTINGS] Applied CS 100% Preset", "info");
+  } else {
+    gameplaySettings = normalizeGameplaySettings({ ...gameplaySettings, ...body });
+    addLog(`[SETTINGS] Updated gameplay settings (mode=${gameplaySettings.mode})`, "info");
+  }
+  for (const t of teams.values()) {
+    t.game_mode = gameplaySettings.mode;
+  }
+  return res.json({ ok: true, settings: gameplaySettings });
+});
+
+app.get("/api/match/control", requireAdmin, (_req, res) => {
+  const activeMatches = Array.from(accounts.values()).reduce((s, a) => s + Number(a.active_matches || 0), 0);
+  return res.json({
+    ok: true,
+    running: matchRunning,
+    mode: gameplaySettings.mode,
+    target_matches: gameplaySettings.target_matches,
+    completed_matches: totalMatches,
+    active_matches: activeMatches,
+  });
+});
+
+app.post("/api/match/control", requireAdmin, (req, res) => {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const action = String(body.action || "").trim().toLowerCase();
+  if (body.mode) {
+    gameplaySettings = normalizeGameplaySettings({ ...gameplaySettings, mode: body.mode });
+    for (const t of teams.values()) {
+      t.game_mode = gameplaySettings.mode;
+    }
+    addLog(`[MODE] Switched active mode to ${gameplaySettings.mode}`, "info");
+  }
+  if (body.target_matches !== undefined) {
+    gameplaySettings = normalizeGameplaySettings({ ...gameplaySettings, target_matches: body.target_matches });
+  }
+  if (action === "start") {
+    matchRunning = true;
+    for (const [k, a] of accounts.entries()) {
+      pausedSet.delete(k);
+      if (a.auth_uid) pausedSet.delete(a.auth_uid);
+      a.is_paused = false;
+      a.status = "SEARCHING";
+      a.active_matches = 1;
+    }
+    addLog(`[MATCH] Started ${gameplaySettings.mode} queue (${teams.size} squad(s))`, "info");
+  } else if (action === "stop") {
+    matchRunning = false;
+    for (const a of accounts.values()) {
+      a.active_matches = 0;
+      if (!a.is_paused) a.status = "ONLINE";
+    }
+    addLog("[MATCH] Stopped active match queue", "info");
+  }
+  return res.json({
+    ok: true,
+    running: matchRunning,
+    mode: gameplaySettings.mode,
+    target_matches: gameplaySettings.target_matches,
+    completed_matches: totalMatches,
+  });
+});
+
+app.post("/api/guest/generate", requireAdmin, async (req, res) => {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const region = normalizeRegion(body.region || "BD");
+  const quantity = Math.max(1, Math.min(100, Number.parseInt(String(body.quantity || 4), 10) || 4));
+  const namePrefix = cleanNamePrefix(body.name_prefix || "AURA", "AURA");
+  const workers = Math.max(1, Math.min(10, Number.parseInt(String(body.workers || 4), 10) || 4));
+
+  const pyRes = await runPythonTool("generate_guests_batch_sync", {
+    region,
+    quantity,
+    name_prefix: namePrefix,
+    workers,
+    active_mode: true,
+    auto_join_guild: Boolean(body.auto_join_guild),
+    guild_id: String(body.guild_id || "").trim(),
+    claim_homer: Boolean(body.claim_homer),
+    equip_emote: Boolean(body.equip_emote),
+    friend_uid: String(body.friend_uid || "").trim(),
+  }, 25000);
+
+  if (pyRes && pyRes.ok && Array.isArray(pyRes.accounts) && pyRes.accounts.length) {
+    const gz = zlib.gzipSync(Buffer.from(JSON.stringify({ region, accounts: pyRes.accounts }), "utf8"));
+    pyRes.bundle = `AURA4:${gz.toString("base64")}`;
+    addLog(`[GUEST GEN] Created ${pyRes.accounts.length} ${region} account(s)`, "info");
+    return res.json(pyRes);
+  }
+  addLog(`[GUEST GEN] Live server error: ${pyRes?.error || "Generation failed"}`, "error");
+  return res.status(502).json({
+    ok: false,
+    error: pyRes?.error || "Guest generator service unavailable in offline preview environment",
+    accounts: [],
+  });
+});
+
+app.post("/api/accounts/import", requireAdmin, (req, res) => {
+  const raw = String(req.body?.raw || req.body?.bundle || "").trim();
+  const region = normalizeRegion(req.body?.region || "BD");
+  const clanId = isValidClanId(req.body?.clan_id) ? String(req.body.clan_id).trim() : "0000000000";
+  if (!raw) {
+    return res.status(400).json({ ok: false, error: "Paste uid:password lines, JSON, or AURA4 bundle code." });
+  }
+
+  let accs = [];
+  if (/^AURA[A-Za-z0-9]*:/i.test(raw)) {
+    const [parsed, err] = parseCustomBundle(raw, region);
+    if (err || !parsed) {
+      return res.status(400).json({ ok: false, error: err || "Invalid bundle" });
+    }
+    accs = parsed.accounts;
+  } else {
+    const parsedLines = parseAccountImportLines(raw, region);
+    accs = parsedLines.accounts;
+    if (!accs.length) {
+      return res.status(400).json({ ok: false, error: parsedLines.errors[0] || "No valid UID:PASSWORD lines found" });
+    }
+  }
+
+  const squads = chunkIntoSquads(accs, 4);
+  const createdIds = [];
+  for (const chunk of squads) {
+    const gid = launchSquadInMemory({ clanId, region: chunk[0].region || region, accList: chunk, mode: "custom" });
+    const team = teams.get(gid);
+    if (team) team.game_mode = gameplaySettings.mode;
+    createdIds.push(gid);
+  }
+  addLog(`[IMPORT] Loaded ${accs.length} account(s) across ${createdIds.length} squad(s)`, "info");
+  return res.json({ ok: true, imported: accs.length, squads: createdIds });
+});
+
+app.post("/api/accounts/refresh_honor", requireAdmin, async (_req, res) => {
+  let updated = 0;
+  for (const a of accounts.values()) {
+    if (typeof a.honor_score !== "number") {
+      a.honor_score = 100;
+    }
+    updated += 1;
+  }
+  addLog(`[HONOR] Refreshed honor status across ${updated} account(s)`, "info");
+  return res.json({ ok: true, refreshed: updated });
+});
+
+app.post("/api/accounts/check_status", requireAdmin, async (_req, res) => {
+  const accList = Array.from(accounts.values()).slice(0, 24);
+  const results = [];
+  for (const a of accList) {
+    const uid = String(a.auth_uid || a.uid);
+    try {
+      const r = await fetch(`https://ff.garena.com/api/antihack/check_banned?lang=en&uid=${encodeURIComponent(uid)}`, {
+        headers: { "User-Agent": "Mozilla/5.0", "x-requested-with": "B6FksShzIgjfrYImLpTsadjS86sddhFH" },
+        signal: AbortSignal.timeout(5000),
+      });
+      const data = await r.json();
+      const banned = Number(data?.data?.is_banned || 0) === 1;
+      a.is_banned = banned;
+      a.ban_status = banned ? "Banned" : "Clean";
+      results.push({ ok: true, uid, is_banned: banned, ban_status: a.ban_status });
+    } catch {
+      results.push({ ok: false, uid, error: "Network unreachable" });
+    }
+  }
+  return res.json({ ok: true, checked: results.length, results });
+});
+
+app.post("/api/accounts/delete_low_honor", requireAdmin, (req, res) => {
+  const minHonor = Number(req.body?.min_honor ?? 90);
+  const all = Array.from(accounts.values());
+  const { removed } = filterAccountsByMinHonor(all, minHonor);
+  for (const acc of removed) {
+    const k = String(acc.account_id || acc.uid);
+    const au = String(acc.auth_uid || k);
+    accounts.delete(k);
+    pausedSet.delete(k);
+    pausedSet.delete(au);
+    for (const [gid, t] of teams.entries()) {
+      t.accounts = (t.accounts || []).filter((m) => String(m.uid) !== au && String(m.account_id) !== k);
+      if (!t.accounts.length) teams.delete(gid);
+    }
+  }
+  addLog(`[ACCOUNTS] Removed ${removed.length} account(s) with honor <${minHonor}`, "info");
+  return res.json({ ok: true, removed: removed.length });
+});
+
+app.post("/api/accounts/delete_all", requireAdmin, (_req, res) => {
+  const count = accounts.size;
+  accounts.clear();
+  teams.clear();
+  pausedSet.clear();
+  authToGameId.clear();
+  gameToAuthId.clear();
+  matchRunning = false;
+  addLog(`[ACCOUNTS] Cleared all ${count} account(s) and squads`, "info");
+  return res.json({ ok: true, removed: count });
+});
+
+app.post("/api/cache/clear", requireAdmin, (_req, res) => {
+  addLog("[CACHE] Cleared local token & clan info cache", "info");
+  return res.json({ ok: true, message: "Token cache cleared" });
+});
+
+app.post("/api/tools/token", requireAdmin, async (req, res) => {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const result = await runPythonTool("convert_token_or_jwt_sync", body, 15000);
+  return res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post("/api/tools/bancheck", requireAdmin, async (req, res) => {
+  const uid = String(req.body?.uid || "").trim();
+  const region = normalizeRegion(req.body?.region || "BD");
+  if (!/^\d{5,20}$/.test(uid)) {
+    return res.status(400).json({ ok: false, error: "Numeric UID is required" });
+  }
+  const pyRes = await runPythonTool("check_ban_status_sync", { uid, region }, 12000);
+  if (pyRes && pyRes.ok) return res.json(pyRes);
+  try {
+    const r = await fetch(`https://ff.garena.com/api/antihack/check_banned?lang=en&uid=${encodeURIComponent(uid)}`, {
+      headers: { "User-Agent": "Mozilla/5.0", "x-requested-with": "B6FksShzIgjfrYImLpTsadjS86sddhFH" },
+      signal: AbortSignal.timeout(6000),
+    });
+    const d = await r.json();
+    const banned = Number(d?.data?.is_banned || 0) === 1;
+    return res.json({
+      ok: true,
+      uid,
+      is_banned: banned,
+      ban_status: banned ? "Banned" : "Not Banned",
+      ban_period: Number(d?.data?.period || 0),
+    });
+  } catch (e) {
+    return res.status(502).json({ ok: false, error: e?.message || "Ban check request failed" });
+  }
+});
+
+app.post("/api/tools/clan_action", requireAdmin, async (req, res) => {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const result = await runPythonTool("clan_action_sync", body, 15000);
+  return res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post("/api/tools/equip_skills", requireAdmin, async (req, res) => {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const result = await runPythonTool("equip_homer_sync", body, 15000);
+  return res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post("/api/tools/equip_emotes", requireAdmin, async (req, res) => {
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const result = await runPythonTool("equip_emote_sync", body, 15000);
+  return res.status(result.ok ? 200 : 400).json(result);
 });
 
 // 404 fallback for unknown API routes

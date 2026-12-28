@@ -321,38 +321,11 @@ def _save_device_entry(uid_key: str, device_id: str, client_ip: str, dev_tuple: 
             pass
 
 
-_NAME_LOCK = threading.Lock()
-_USED_NAMES: set = set()
-
-
-def _sanitize_name_prefix(prefix: str = "AURA") -> str:
-    raw = "".join(ch for ch in str(prefix or "").strip() if ch.isprintable() and ch not in "\r\n\t")
-    raw = raw.strip().rstrip("_")
-    if not raw:
-        return "AURA"
-    return raw[:7]
-
-
-def _pick_unique_decorated_name(prefix: str = "AURA", digit_len: int = 4, sep: str = "々") -> str:
-    tag = _sanitize_name_prefix(prefix)
-    max_digits = max(2, min(digit_len, 12 - len(tag) - len(sep)))
-    lo = 10 ** (max_digits - 1)
-    hi = (10 ** max_digits) - 1
-    with _NAME_LOCK:
-        for _ in range(40):
-            cand = f"{tag}{sep}{random.randint(lo, hi)}"
-            if cand not in _USED_NAMES:
-                _USED_NAMES.add(cand)
-                return cand
-        # Fallback if suffix space gets tight
-        extra = "".join(random.choices(string.ascii_uppercase + string.digits, k=max_digits))
-        cand = f"{tag}{sep}{extra}"
-        _USED_NAMES.add(cand)
-        return cand
-
-
-def generate_random_name(prefix: str = "AURA") -> str:
-    return _pick_unique_decorated_name(prefix, digit_len=4, sep="々")
+def generate_random_name(prefix: str = "JXE") -> str:
+    clean_pfx = (prefix or "JXE").strip().rstrip("_")
+    chars = string.ascii_uppercase + string.digits
+    suffix = "".join(random.choices(chars, k=5))
+    return f"{clean_pfx}_{suffix}"
 
 
 def generate_password() -> str:
@@ -641,23 +614,9 @@ class GarenaClient:
         url = f"{base}/MajorRegister"
         host_hdr = base.replace("https://", "").replace("http://", "").split("/")[0] or "loginbp.ppmainecoonghj.com"
         field14 = bytes(ord(c) ^ KEYSTREAM[i % 32] for i, c in enumerate(open_id))
-        tag = _sanitize_name_prefix(prefix)
-        candidates = [name] if name else []
-        for _ in range(6):
-            candidates.append(_pick_unique_decorated_name(tag, digit_len=4, sep="々"))
-        for _ in range(2):
-            candidates.append(_pick_unique_decorated_name(tag, digit_len=3, sep="々"))
-        # Plain fallback in case symbol rejected on a region
-        candidates.append(_pick_unique_decorated_name(tag, digit_len=4, sep=""))
-        candidates.append(f"FF{random.randint(100000, 999999)}")
-        # Deduplicate preserving order
-        seen_c = set()
-        uniq_candidates = []
-        for c in candidates:
-            if c and c not in seen_c:
-                seen_c.add(c)
-                uniq_candidates.append(c)
-        for cand in uniq_candidates:
+        tag = (prefix or "JXE").strip().rstrip("_")
+        candidates = [name, f"{tag}{''.join(random.choices(string.ascii_uppercase + string.digits, k=5))}", f"FF_{''.join(random.choices(string.ascii_uppercase + string.digits, k=5))}"]
+        for cand in candidates:
             fields = {
                 1: cand,
                 2: access_token,
@@ -686,12 +645,10 @@ class GarenaClient:
                             resp = hx.post(url, headers=hdrs, content=payload, timeout=10.0)
                         if resp.status_code == 200:
                             _HTTP_REL_OVERRIDE[host_hdr] = rver
-                            with _NAME_LOCK:
-                                _USED_NAMES.add(cand)
                             return cand
                         body_low = resp.text.lower()
                         self.last_error = f"MajorRegister HTTP {resp.status_code}: {resp.text[:100]}"
-                        if any(k in body_low for k in ("dirty", "exist", "already", "duplicate", "taken", "invalid", "name")):
+                        if "dirty" in body_low or "exist" in body_low or "invalid" in body_low:
                             dirty_name = True
                             break
                         if resp.status_code in (401, 500):
@@ -1022,8 +979,8 @@ class AccountGenerator:
 
                 level = 1
                 exp = 0
-                func_addrs = "" if region.upper() == "IND" else "148.222.66.154:39698"
-                info_addrs = "" if region.upper() == "IND" else "202.81.106.44:39800"
+                func_addrs = "" if region.upper() == "IND" else "202.81.106.94:39699"
+                info_addrs = "" if region.upper() == "IND" else "202.81.106.13:39801"
 
                 if active_mode:
                     # In-Game Activation Handshake (GetLoginData)
@@ -1093,8 +1050,8 @@ class AccountGenerator:
                         "date_created": now_str(),
                         "jwt_token": jwt_token,
                         "server_url": server_url_raw,
-                        "functional_addrs": "" if region.upper() == "IND" else "148.222.66.154:39698",
-                        "informational_addrs": "" if region.upper() == "IND" else "202.81.106.44:39800",
+                        "functional_addrs": "202.81.106.94:39699",
+                        "informational_addrs": "202.81.106.13:39801",
                         "open_id": open_id,
                         "platform": str(platform),
                         "access_token": access_token,
@@ -1175,11 +1132,11 @@ class AccountGenerator:
 
 if __name__ == "__main__":
     print("=" * 60)
-    print("  AURA FFX — GUEST ACCOUNT GENERATOR")
+    print("  JXE BR RANK GLORY — GUEST ACCOUNT GENERATOR")
     print("=" * 60)
     def _print_cb(msg):
         print(f"[*] {msg}")
     res = AccountGenerator.generate_batch(count=4, region="BD", prefix="JXE", callback=_print_cb)
     print(f"\nCompleted! Generated {len(res)} accounts.")
     for r in res:
-        print(f"UID: {r['uid']} | Name: {r['name']}")
+        print(f"UID: {r['uid']} | Password: {r['password']} | Name: {r['name']}")
