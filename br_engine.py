@@ -50,7 +50,7 @@ except Exception:
     pass
 from google_play_scraper import app as play_scraper
 from Crypto.Cipher import AES
-from Crypto.Util.Padding import pad
+from Crypto.Util.Padding import pad, unpad
 from protobuf_decoder.protobuf_decoder import Parser
 from message_ids import MESSAGE_ID_TO_NAME
 try:
@@ -267,6 +267,7 @@ def update_gameplay_settings(updates: Optional[Dict[str, Any]] = None) -> Dict[s
         for _ts_item in list(_team_states.values()):
             if isinstance(_ts_item, dict):
                 _ts_item['game_mode'] = mk_now
+                _ts_item['mode_dirty'] = True
                 _ts_item['classic_solo_fallback'] = False
                 _ts_item['queue_err_code'] = None
                 _ts_item['queue_err_retries'] = 0
@@ -815,7 +816,7 @@ async def _get_total_match_count():
         return sum(_match_counters.values())
 
 def _new_team_state():
-    return {'peers': {}, 'known_uids': set(), 'expected_bots': None, 'game_mode': GAMEPLAY_SETTINGS.get('mode', 'br_ranked'), 'fixed_leader': None, 'leader_uid': None, 'team_code': None, 'team_creating': False, 'invites_sent': False, 'pk_code': None, 'searching': False, 'search_started_at': None, 'queue_acked': False, 'queue_cooldown_at': 0.0, 'last_cooldown_rx_at': 0.0, 'queue_cooldown_seen': False, 'queue_ack_event': None, 'queue_err_code': None, 'queue_err_at': 0.0, 'queue_err_event': None, 'queue_err_retries': 0, 'classic_solo_fallback': False, 'server_in_match_hold': False, 'match_done_event': asyncio.Event(), 'resent_sm_epoch': -1, 'ready_seq': 0, 'ready_seq_event': None, 'epoch': 0, 'consecutive_search_timeouts': 0, 'search_refresh_cycles': 0, 'search_stopped': False, 'last_timeout_epoch': -1, 'members': set(), 'confirmed_members': set(), 'ready_members': set(), 'last_accept': {}, 'ready_event': None, 'confirmed_event': None, 'all_ready_event': None, 'team_code_event': None, 'create_failed_event': None, 'peers_event': asyncio.Event(), 'members_lock': asyncio.Lock(), 'lock': asyncio.Lock()}
+    return {'peers': {}, 'known_uids': set(), 'expected_bots': None, 'game_mode': GAMEPLAY_SETTINGS.get('mode', 'br_ranked'), 'mode_dirty': False, 'fixed_leader': None, 'leader_uid': None, 'team_code': None, 'team_creating': False, 'invites_sent': False, 'pk_code': None, 'searching': False, 'search_started_at': None, 'queue_acked': False, 'queue_cooldown_at': 0.0, 'last_cooldown_rx_at': 0.0, 'queue_cooldown_seen': False, 'queue_ack_event': None, 'queue_err_code': None, 'queue_err_at': 0.0, 'queue_err_event': None, 'queue_err_retries': 0, 'classic_solo_fallback': False, 'server_in_match_hold': False, 'match_done_event': asyncio.Event(), 'resent_sm_epoch': -1, 'ready_seq': 0, 'ready_seq_event': None, 'epoch': 0, 'consecutive_search_timeouts': 0, 'search_refresh_cycles': 0, 'search_stopped': False, 'last_timeout_epoch': -1, 'members': set(), 'confirmed_members': set(), 'ready_members': set(), 'last_accept': {}, 'ready_event': None, 'confirmed_event': None, 'all_ready_event': None, 'team_code_event': None, 'create_failed_event': None, 'peers_event': asyncio.Event(), 'members_lock': asyncio.Lock(), 'lock': asyncio.Lock()}
 
 def _resolve_req_bots(ts: Optional[dict] = None) -> int:
     eb = ts.get('expected_bots') if isinstance(ts, dict) else None
@@ -843,6 +844,7 @@ def set_group_game_mode(group_id: Optional[str], mode_key: str):
         mk = 'br_classic_squad'
     if mk in GAME_MODE_CONFIG:
         if ts.get('game_mode') != mk:
+            ts['mode_dirty'] = True
             ts['classic_solo_fallback'] = False
             ts['queue_err_code'] = None
             ts['queue_err_retries'] = 0
@@ -1607,9 +1609,10 @@ def jxe_br_join_match(account_id, group_id, key, iv, region='BD', game_version='
     fields = {1: 4, 2: {1: int(account_id), 3: int(account_id), 4: bytes.fromhex('0107090a0b120f19202729'), 8: 1, 9: {1: '08FBA33B0522052002041B0222220007000C00010004000547E265AE1080779546762514110104076fa2e8770e748c3f6a68ed75000000ff08080500cacfa16d', 2: 235, 3: {14: 80, 11: 86}, 4: '{Y\\R', 6: 13, 7: {2: 4}, 8: str(game_version), 9: 2, 10: 1, 11: '0362625351'}, 10: str(group_id), 11: {1: 'IDC1', 2: 107, 3: reg}, 13: 'en', 16: '374f5219', 20: {1: 21}, 23: 'a_6534489873065906362', 24: 'https://dl-sg-production.freefiremobile.com/', 27: {1: 2, 2: 4}}}
     return jxe_br_create_packet(jxe_br_create_proto(fields).hex(), _jxe_br_prefix(reg), key, iv)
 
-def jxe_br_start_match(account_id, key, iv, region='BD'):
+def jxe_br_start_match(account_id, key, iv, region='BD', mode=1, match_mode=1):
     reg = str(region or 'BD').upper()
-    fields = {1: 9, 2: {1: int(account_id), 7: {1: 'IDC1', 2: 410, 3: reg}}}
+    inner = {1: int(account_id), 3: int(mode), 4: 3, 7: {1: 'IDC1', 2: 410, 3: reg}, 8: int(match_mode), 13: int(match_mode), 14: int(match_mode)}
+    fields = {1: 9, 2: inner}
     return jxe_br_create_packet(jxe_br_create_proto(fields).hex(), _jxe_br_prefix(reg), key, iv)
 
 def jxe_br_get_team(account_id, key, iv):
@@ -1786,14 +1789,12 @@ async def gl_major_login(payload, login_url, release_version):
                 cb = response_content[offset:]
                 cand = None
                 try:
-                    cand = decode_protobuf_dict(cb)
+                    cand = decode_protobuf_dict_safe(cb)
                 except Exception:
                     cand = None
                 if not cand:
                     try:
-                        c2 = decode_protobuf_2(cb)
-                        if c2:
-                            cand = {str(k): {'data': v} for k, v in c2.items()}
+                        cand = _wrap_manual(cb)
                     except Exception:
                         cand = None
                 if not cand:
@@ -4418,76 +4419,237 @@ async def join_clan(jwt_token, clan_id, region_hint=None, server_url=None, relea
         print_error(f'[CLAN] Join error: {e}')
         return (False, str(e))
 
-async def _process_social_packet(raw_bytes, account_data, tag='MAIN'):
-    try:
-        hex_data = raw_bytes.hex()
-        candidates = []
-        if len(raw_bytes) >= 6:
-            plen = raw_bytes[4]
-            if 0 < plen <= len(raw_bytes) - 5:
-                try:
-                    inner = bytes(raw_bytes[5:5 + plen])
-                    d0 = decode_protobuf_dict_safe(inner) or _wrap_manual(inner)
-                    if d0:
-                        candidates.append((5, d0))
-                except Exception:
-                    pass
-        for off in [5, 6, 10, 8, 12, 4, 0]:
-            if off >= len(hex_data):
-                continue
-            try:
-                inner = bytes.fromhex(hex_data[off:])
-            except Exception:
-                continue
-            decoded = decode_protobuf_dict_safe(inner) or _wrap_manual(inner)
-            if decoded:
-                candidates.append((off, decoded))
-        if not candidates:
-            return
-        candidates.sort(key=lambda x: len(x[1]) if isinstance(x[1], dict) else 0, reverse=True)
-        best_off, decoded = candidates[0]
+_FRIEND_CONFIRM_CACHE: Dict[str, float] = {}
+_FRIEND_LIST_UNSUPPORTED_HOSTS: set = set()
 
-        def _v(c, k):
-            if not isinstance(c, dict):
-                return None
-            v = c.get(k) if k in c else c.get(str(k))
-            if isinstance(v, dict) and 'data' in v:
-                return v['data']
-            return v
-        f5w = decoded.get('5') or decoded.get(5) if isinstance(decoded, dict) else None
+def _extract_friend_request_uids(raw_bytes: bytes, own_id: str = '') -> List[str]:
+    """Extract plausible incoming requester UIDs from TCP 06xx social push packets."""
+    if not raw_bytes:
+        return []
+    own_s = str(own_id or '').strip()
+    found: List[str] = []
+    seen = set()
+
+    def _add(val):
+        if isinstance(val, bool) or val is None:
+            return
+        s = str(val).strip()
+        if not (s.isdigit() and 6 <= len(s) <= 15):
+            return
+        if own_s and s == own_s:
+            return
+        # Skip Unix millisecond/second timestamps that look like 10-digit ints > 1.7B? No, FF UIDs are 8-11 digits (1B-20B)
+        # Filter obviously small enum numbers already handled by len>=6
+        if s not in seen:
+            seen.add(s)
+            found.append(s)
+
+    def _walk_raw(buf: bytes, depth: int = 0):
+        if depth > 3 or not buf:
+            return
+        rf = _raw_fields_multi(buf)
+        if not rf:
+            return
+        # Prioritize field 5 (social notification payload), then 1, 2, 4, 6
+        priority = (5, 1, 2, 4, 6)
+        for fk in priority:
+            for item in rf.get(fk, []):
+                if isinstance(item, int):
+                    if fk in (5, 1, 2, 3, 4, 6):
+                        _add(item)
+                elif isinstance(item, (bytes, bytearray)) and len(item) >= 4:
+                    _walk_raw(bytes(item), depth + 1)
+
+    slices: List[bytes] = []
+    if len(raw_bytes) >= 6:
+        plen = raw_bytes[4]
+        if 0 < plen <= len(raw_bytes) - 5:
+            slices.append(bytes(raw_bytes[5:5 + plen]))
+    if len(raw_bytes) >= 8 and raw_bytes[1] == 0:
+        flen = int.from_bytes(raw_bytes[2:5], 'big')
+        if 0 < flen <= len(raw_bytes) - 5:
+            slices.append(bytes(raw_bytes[5:5 + flen]))
+    for boff in (5, 4, 6, 3, 2, 0):
+        if boff < len(raw_bytes):
+            slices.append(bytes(raw_bytes[boff:]))
+
+    # Try structured field-5 extraction first
+    hex_data = raw_bytes.hex()
+    for off in (10, 8, 12, 6, 4, 0):
+        if off >= len(hex_data) or (len(hex_data) - off) % 2 != 0:
+            continue
+        try:
+            inner = bytes.fromhex(hex_data[off:])
+        except Exception:
+            continue
+        decoded = decode_protobuf_dict_safe(inner) or _wrap_manual(inner)
+        if not isinstance(decoded, dict):
+            continue
+        f5w = decoded.get('5') or decoded.get(5)
         f5 = f5w['data'] if isinstance(f5w, dict) and 'data' in f5w else f5w
-        target = None
         if isinstance(f5, dict):
-            for fk in [1, 2, 3, 4, 6]:
-                c = _v(f5, fk)
-                if c and str(c).isdigit() and (6 <= len(str(c)) <= 15):
-                    target = str(c)
-                    break
-        if not target:
-            return
-        own = str(account_data.get('account_id', '')) if account_data else ''
-        if own and target == own:
-            return
-        if not _accept_friend_request or not account_data:
-            return
-        jwt = account_data.get('token')
-        srv = account_data.get('server_url')
-        rel = account_data.get('release_version')
-        own_id = account_data.get('account_id')
-        if not (jwt and srv and rel and own_id):
-            return
-        url = f"{srv.rstrip('/')}/ConfirmFriendRequest"
-        fields = {'1': int(target), '2': int(own_id)}
+            for fk in (1, 2, 3, 4, 6):
+                vw = f5.get(fk) if fk in f5 else f5.get(str(fk))
+                val = vw['data'] if isinstance(vw, dict) and 'data' in vw else vw
+                if isinstance(val, dict):
+                    for sk in (1, 2, 3, 4):
+                        svw = val.get(sk) if sk in val else val.get(str(sk))
+                        sval = svw['data'] if isinstance(svw, dict) and 'data' in svw else svw
+                        _add(sval)
+                else:
+                    _add(val)
+        if found:
+            return found
+
+    for sl in slices:
+        _walk_raw(sl, 0)
+        if found:
+            return found
+    return found
+
+async def _confirm_friend_request(account_data: dict, target_uid: str, tag: str = 'MAIN', force: bool = False) -> bool:
+    if not _accept_friend_request or not account_data:
+        return False
+    target = str(target_uid or '').strip()
+    own_id = str(account_data.get('account_id') or '').strip()
+    if not (target.isdigit() and 6 <= len(target) <= 15) or not own_id.isdigit() or target == own_id:
+        return False
+    jwt = account_data.get('token')
+    srv = account_data.get('server_url')
+    rel = str(account_data.get('release_version') or 'OB56')
+    if not (jwt and srv):
+        return False
+    ckey = f'{own_id}:{target}'
+    now = time.time()
+    if not force and _FRIEND_CONFIRM_CACHE.get(ckey, 0.0) > now:
+        return False
+    _host = srv.replace('https://', '').replace('http://', '').split('/')[0]
+    url = f"{srv.rstrip('/')}/ConfirmFriendRequest"
+    payload_variants = [
+        {'1': int(target), '2': int(own_id)},
+        {'1': int(target), '2': int(own_id), '3': 1},
+    ]
+    last_status = None
+    last_body = ''
+    for fields in payload_variants:
         try:
             payload = bytes.fromhex(encrypt_api(create_proto(fields).hex()))
-            hdrs = {'authorization': f'Bearer {jwt}', 'host': srv.replace('https://', '').replace('http://', '').split('/')[0], 'x-ga': 'v1 1', 'content-type': 'application/x-www-form-urlencoded', 'accept-encoding': 'deflate, gzip', 'releaseversion': f'{rel}', 'user-agent': 'UnityPlayer/2022.3.47f1', 'accept': '*/*', 'x-unity-version': '2022.3.47f1'}
-            r = await client.post(url, headers=hdrs, content=payload, timeout=8.0)
-            if r.status_code == 200 and len(r.content) > 0:
-                print_success(f'[FRIEND-{tag}]  {target}')
         except Exception:
-            pass
-    except Exception:
-        pass
+            continue
+        for rver in _http_rel_candidates(rel, _host):
+            hdrs = {
+                'Authorization': f'Bearer {jwt}',
+                'Host': _host,
+                'X-GA': 'v1 1',
+                'X-GA-SV': str(int(time.time())),
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'Accept-Encoding': 'deflate, gzip',
+                'ReleaseVersion': rver,
+                'User-Agent': 'UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)',
+                'Accept': '*/*',
+                'X-Unity-Version': '2018.4.12f1',
+            }
+            try:
+                r = await client.post(url, headers=hdrs, content=payload, timeout=8.0)
+                last_status = r.status_code
+                last_body = (r.text or '').strip()[:80]
+                if r.status_code == 200:
+                    _HTTP_REL_OVERRIDE[_host] = rver
+                    if len(r.content) > 0:
+                        _FRIEND_CONFIRM_CACHE[ckey] = now + 300.0
+                        print_success(f'[FRIEND-{tag}] Accepted {target} (bot {own_id})')
+                        return True
+                    # Empty 200 can mean already friends or no pending request; cool down briefly
+                    _FRIEND_CONFIRM_CACHE[ckey] = now + 45.0
+                    return True
+                if r.status_code not in (401, 500) and 'PROTOCOL_NOT_AVAILABLE' not in last_body:
+                    break
+            except Exception as e:
+                last_body = str(e)[:80]
+                break
+        if last_status not in (400, 500):
+            break
+    _FRIEND_CONFIRM_CACHE[ckey] = now + 15.0
+    if last_status not in (None, 404):
+        print_warning(f'[FRIEND-{tag}] Confirm {target} failed (HTTP {last_status}): {last_body}')
+    return False
+
+async def _poll_pending_friend_requests(account_data: dict, tag: str = 'POLL') -> int:
+    """Poll Garena pending friend request list so requests sent while offline/in-match are accepted."""
+    if not _accept_friend_request or not account_data:
+        return 0
+    jwt = account_data.get('token')
+    srv = account_data.get('server_url')
+    rel = str(account_data.get('release_version') or 'OB56')
+    own_id = str(account_data.get('account_id') or '').strip()
+    if not (jwt and srv and own_id.isdigit()):
+        return 0
+    _host = srv.replace('https://', '').replace('http://', '').split('/')[0]
+    if _host in _FRIEND_LIST_UNSUPPORTED_HOSTS:
+        return 0
+    payload = bytes.fromhex(encrypt_api(create_proto({'1': int(own_id)}).hex()))
+    accepted = 0
+    got_endpoint = False
+    for ep in ('/GetFriendRequestList', '/GetRequestList'):
+        url = f"{srv.rstrip('/')}{ep}"
+        r = None
+        for rver in _http_rel_candidates(rel, _host):
+            hdrs = {
+                'Authorization': f'Bearer {jwt}',
+                'Host': _host,
+                'X-GA': 'v1 1',
+                'X-GA-SV': str(int(time.time())),
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'Accept-Encoding': 'deflate, gzip',
+                'ReleaseVersion': rver,
+                'User-Agent': 'UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)',
+                'Accept': '*/*',
+                'X-Unity-Version': '2018.4.12f1',
+            }
+            try:
+                r = await client.post(url, headers=hdrs, content=payload, timeout=8.0)
+                if r.status_code == 200:
+                    _HTTP_REL_OVERRIDE[_host] = rver
+                    break
+                if r.status_code not in (401, 500):
+                    break
+            except Exception:
+                r = None
+                break
+        if r is None or r.status_code != 200:
+            continue
+        got_endpoint = True
+        body = r.content or b''
+        if not body:
+            continue
+        raw_pb = body
+        if len(body) >= 16 and len(body) % 16 == 0:
+            try:
+                raw_pb = unpad(AES.new(AES_KEY, AES.MODE_CBC, AES_IV).decrypt(body), AES.block_size)
+            except Exception:
+                raw_pb = body
+        uids = _extract_friend_request_uids(raw_pb, own_id=own_id)
+        for tuid in uids[:10]:
+            if await _confirm_friend_request(account_data, tuid, tag=tag):
+                accepted += 1
+        break
+    if not got_endpoint and r is not None and getattr(r, 'status_code', 0) in (404, 405):
+        _FRIEND_LIST_UNSUPPORTED_HOSTS.add(_host)
+    return accepted
+
+async def _process_social_packet(raw_bytes, account_data, tag='MAIN'):
+    try:
+        if not _accept_friend_request or not account_data:
+            return
+        own = str(account_data.get('account_id', '') or '')
+        uids = _extract_friend_request_uids(raw_bytes, own_id=own)
+        if not uids:
+            return
+        for target in uids[:5]:
+            print_info(f'[FRIEND-RX {tag}] Incoming request candidate: {target} (bot {own})')
+            await _confirm_friend_request(account_data, target, tag=tag)
+    except Exception as e:
+        print_warning(f'[FRIEND-{tag}] social parse err: {e}')
 
 def _wrap_manual(inner):
     try:
@@ -5138,13 +5300,14 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                     created_ok = True
                     break
                 # Server rejected create_team (051801) or timed out: leave any stale server team and retry
+                print_warning(f'[SQUAD] create_team attempt {_ct_try + 1}/3 rejected/timed out for {uid_str} -> leaving stale team')
                 try:
                     if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
                         _writer_ref['w'].write(leave_team(int(own_id_num), current_key, current_iv, region=account_region))
                         await _writer_ref['w'].drain()
                 except Exception:
                     pass
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(0.6)
             async with ts['lock']:
                 ts['team_creating'] = False
             if not created_ok:
@@ -5306,6 +5469,12 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 try:
                     if bot_state.is_paused(uid_str):
                         break
+                    if ts.get('mode_dirty'):
+                        async with ts['lock']:
+                            ts['mode_dirty'] = False
+                        _new_lbl = get_mode_params(ts.get('game_mode')).get('label', str(ts.get('game_mode')))
+                        await _trigger_squad_restart(ts, f'Mode switched -> rebuilding team for {_new_lbl}', rotate_leader=False)
+                        break
                     if MAX_CONCURRENT_MATCHES > 0 and await _get_match_count(uid_str) >= MAX_CONCURRENT_MATCHES:
                         _search_started_at['t'] = None
                         search_logged = False
@@ -5454,7 +5623,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 if _mkey_err == 'br_classic_squad' and _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
                                     try:
                                         await asyncio.sleep(0.15)
-                                        _writer_ref['w'].write(jxe_br_start_match(int(oid_e), current_key, current_iv, region=account_region))
+                                        _mcfg_err = get_mode_params(_mkey_err)
+                                        _writer_ref['w'].write(jxe_br_start_match(int(oid_e), current_key, current_iv, region=account_region, mode=_mcfg_err['mode'], match_mode=_mcfg_err['match_mode']))
                                         await _writer_ref['w'].drain()
                                     except Exception:
                                         pass
@@ -5585,7 +5755,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 async with ts['lock']:
                                     ts['search_started_at'] = now_cd
                                 last_start_sent_at = time.time()
-                        elif _q_age >= 10.0:
+                        elif _q_age >= (35.0 if ts.get('queue_acked') else 10.0):
                             oid = current_account_data.get('account_id', own_id_num) if current_account_data else own_id_num
                             try:
                                 await _sync_reready_and_start(oid)
@@ -6032,7 +6202,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         except Exception:
                             pass
                         continue
-                    if hex_data.startswith('0600') and pl > 20:
+                    if hex_data.startswith('06') and pl >= 10:
                         await _process_social_packet(data, current_account_data, tag='MAIN')
                         continue
                     if hex_data.startswith('1100') and pl > 40:
@@ -6394,7 +6564,143 @@ def _register_credentials(ad):
     except Exception:
         pass
 
-async def refresh_account_profile(ad_or_uid):
+def _extract_credit_score_from_pb(raw_bytes: bytes) -> Optional[int]:
+    """Parse real Garena credit/honor score (0..100) from GetPlayerPersonalShow or GetCreditScoreInfo protobuf bytes."""
+    if not raw_bytes:
+        return None
+    candidates: List[bytes] = [bytes(raw_bytes)]
+    if len(raw_bytes) >= 16 and len(raw_bytes) % 16 == 0:
+        try:
+            dec = unpad(AES.new(AES_KEY, AES.MODE_CBC, AES_IV).decrypt(raw_bytes), AES.block_size)
+            if dec:
+                candidates.insert(0, bytes(dec))
+        except Exception:
+            pass
+
+    def _check_credit_msg(sub_bytes: bytes, strict: bool = True) -> Optional[int]:
+        sf = _raw_fields_multi(sub_bytes)
+        if not sf:
+            return None
+        s_vals = sf.get(1, [])
+        if not s_vals or not isinstance(s_vals[0], int):
+            return None
+        score = int(s_vals[0])
+        if not (0 <= score <= 100):
+            return None
+        if not strict:
+            return score
+        # Require at least one realistic unix timestamp (> 1.5B) in fields 4/5 or reward/init flags in 2/3/6/7
+        has_ts = any(
+            isinstance(v, int) and 1_500_000_000 <= v <= 2_500_000_000
+            for fk in (4, 5)
+            for v in sf.get(fk, [])
+        )
+        has_meta = any(fk in sf for fk in (2, 3, 6, 7))
+        if has_ts or (has_meta and len(sf) >= 3):
+            return score
+        return None
+
+    for blob in candidates:
+        for off in (0, 64, 48, 32, 80, 16, 128, 8, 96):
+            if off >= len(blob):
+                continue
+            top = _raw_fields_multi(blob[off:])
+            if not top:
+                continue
+            # Primary: AccountPersonalShowInfo.credit_score_info (field 11)
+            for f11 in top.get(11, []):
+                if isinstance(f11, (bytes, bytearray)):
+                    sc = _check_credit_msg(bytes(f11), strict=False)
+                    if sc is not None:
+                        return sc
+            # Fallback: shifted credit_score_info submessage (fields 10..18) validated by structure
+            for fk in (12, 13, 14, 15, 16, 10, 17, 18):
+                for fv in top.get(fk, []):
+                    if isinstance(fv, (bytes, bytearray)):
+                        sc = _check_credit_msg(bytes(fv), strict=True)
+                        if sc is not None:
+                            return sc
+            # Fallback: GetCreditScoreInfo direct response (field 1 is credit_score or CreditScoreInfo submsg)
+            f1_list = top.get(1, [])
+            if f1_list and isinstance(f1_list[0], int) and 0 <= int(f1_list[0]) <= 100 and (any(fk in top for fk in (2, 3, 4, 5, 6, 7))):
+                has_ts_top = any(
+                    isinstance(v, int) and 1_500_000_000 <= v <= 2_500_000_000
+                    for fk in (4, 5)
+                    for v in top.get(fk, [])
+                )
+                if has_ts_top:
+                    return int(f1_list[0])
+    return None
+
+async def fetch_credit_score(ad_or_uid, force: bool = False) -> Optional[int]:
+    """Fetch real honor/credit score from Garena GetPlayerPersonalShow (fallback GetCreditScoreInfo)."""
+    try:
+        if isinstance(ad_or_uid, str):
+            uid = str(ad_or_uid)
+            ad = bot_state.account_credentials.get(uid)
+        else:
+            ad = ad_or_uid
+            uid = str(ad.get('account_id')) if ad else '?'
+        if not ad:
+            return None
+        now = time.time()
+        last_ts = float(ad.get('honor_updated_at') or 0.0)
+        if not force and last_ts > 0 and (now - last_ts) < 120.0 and ad.get('honor_score') is not None:
+            return int(ad['honor_score'])
+        srv = ad.get('server_url')
+        jwt = ad.get('token')
+        rel = str(ad.get('release_version') or 'OB56')
+        acc_id = ad.get('account_id')
+        if not (srv and jwt and acc_id):
+            return None
+        _host = srv.replace('https://', '').replace('http://', '').split('/')[0]
+        score: Optional[int] = None
+        for ep, fields in (('/GetPlayerPersonalShow', {'1': int(acc_id), '2': 1}), ('/GetCreditScoreInfo', {'1': int(acc_id)})):
+            url = f"{srv.rstrip('/')}{ep}"
+            payload = bytes.fromhex(encrypt_api(create_proto(fields).hex()))
+            for rver in _http_rel_candidates(rel, _host):
+                hdrs = {
+                    'Authorization': f'Bearer {jwt}',
+                    'Host': _host,
+                    'X-GA': 'v1 1',
+                    'X-GA-SV': str(int(time.time())),
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                    'Accept-Encoding': 'deflate, gzip',
+                    'ReleaseVersion': rver,
+                    'User-Agent': 'UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)',
+                    'Accept': '*/*',
+                    'X-Unity-Version': '2018.4.12f1',
+                }
+                try:
+                    r = await client.post(url, headers=hdrs, content=payload, timeout=10.0)
+                    if r.status_code == 200 and r.content:
+                        _HTTP_REL_OVERRIDE[_host] = rver
+                        score = _extract_credit_score_from_pb(r.content)
+                        break
+                    if r.status_code not in (401, 500):
+                        break
+                except Exception:
+                    break
+            if score is not None:
+                break
+        acc_key = str(acc_id)
+        if score is not None:
+            ad['honor_score'] = int(score)
+            ad['honor_updated_at'] = now
+            if acc_key in bot_state.accounts:
+                bot_state.accounts[acc_key]['honor_score'] = int(score)
+                bot_state.accounts[acc_key]['honor_updated_at'] = now
+                bot_state.accounts[acc_key]['honor_error'] = ''
+            print_info(f'[HONOR] {acc_key}: real honor score = {score}')
+        else:
+            if acc_key in bot_state.accounts:
+                bot_state.accounts[acc_key]['honor_error'] = 'Unavailable from Garena response'
+        return score
+    except Exception as e:
+        print_warning(f'[HONOR] fetch error: {e}')
+        return None
+
+async def refresh_account_profile(ad_or_uid, force_honor: bool = False):
     try:
         if isinstance(ad_or_uid, str):
             uid = str(ad_or_uid)
@@ -6408,57 +6714,46 @@ async def refresh_account_profile(ad_or_uid):
         token = ad.get('token')
         rel = ad.get('release_version')
         payload = ad.get('login_payload_data')
-        if not (url and token and rel and payload):
-            return
-        res = await send_getlogin(payload, url, token, rel)
-        if not res:
-            return
-        rp, dd = res
+        if url and token and rel and payload:
+            res = await send_getlogin(payload, url, token, rel)
+            if res:
+                rp, dd = res
 
-        def _si(v, d):
-            try:
-                if v is None or v == '':
-                    return d
-                return int(v)
-            except Exception:
-                return d
-        level = _si(get_proto_field(dd, 6, None), None)
-        exp = _si(get_proto_field(dd, 7, None), None)
-        likes = _si(get_proto_field(dd, 8, None), None)
-        try:
-            nick = rp.nickname or get_proto_field(dd, 4, '') or ''
-        except Exception:
-            nick = ''
-        if level is None and exp is None:
-            return
-        level = level if level is not None else 1
-        exp = exp if exp is not None else 0
-        likes = likes if likes is not None else 0
-        acc_id = str(ad['account_id'])
-        old_lv = 0
-        old_ex = 0
-        try:
-            if acc_id in bot_state.accounts:
-                old_lv = int(bot_state.accounts[acc_id].get('level', 0) or 0)
-                old_ex = int(bot_state.accounts[acc_id].get('exp', 0) or 0)
-        except Exception:
-            pass
-        try:
-            bot_state.update_exp(acc_id, exp, level)
-        except Exception:
-            pass
-        if likes > 0 and acc_id in bot_state.accounts:
-            bot_state.accounts[acc_id]['likes'] = likes
-        if nick and acc_id in bot_state.accounts:
-            bot_state.accounts[acc_id]['nickname'] = nick
-        _update_cache_profile(ad, level, exp)
-        ad['level'] = level
-        ad['exp'] = exp
-        if likes > 0:
-            ad['likes'] = likes
-        if nick:
-            ad['nickname'] = nick
-        pass
+                def _si(v, d):
+                    try:
+                        if v is None or v == '':
+                            return d
+                        return int(v)
+                    except Exception:
+                        return d
+                level = _si(get_proto_field(dd, 6, None), None)
+                exp = _si(get_proto_field(dd, 7, None), None)
+                likes = _si(get_proto_field(dd, 8, None), None)
+                try:
+                    nick = rp.nickname or get_proto_field(dd, 4, '') or ''
+                except Exception:
+                    nick = ''
+                if level is not None or exp is not None:
+                    level = level if level is not None else 1
+                    exp = exp if exp is not None else 0
+                    likes = likes if likes is not None else 0
+                    acc_id = str(ad['account_id'])
+                    try:
+                        bot_state.update_exp(acc_id, exp, level)
+                    except Exception:
+                        pass
+                    if likes > 0 and acc_id in bot_state.accounts:
+                        bot_state.accounts[acc_id]['likes'] = likes
+                    if nick and acc_id in bot_state.accounts:
+                        bot_state.accounts[acc_id]['nickname'] = nick
+                    _update_cache_profile(ad, level, exp)
+                    ad['level'] = level
+                    ad['exp'] = exp
+                    if likes > 0:
+                        ad['likes'] = likes
+                    if nick:
+                        ad['nickname'] = nick
+        await fetch_credit_score(ad, force=force_honor)
     except Exception:
         pass
 
@@ -6640,19 +6935,19 @@ async def run_account_worker(ad, label, group_id=None, clan_id=None):
                             pass
         tcp_online = await build_tcp_startup_packet(ad['account_id'], ad['token'], ad['server_time'], ad['aes_ak'], ad['iv_i'], region=reg, typ='OnLine')
         tcp_chat = await build_tcp_startup_packet(ad['account_id'], ad['token'], ad['server_time'], ad['aes_ak'], ad['iv_i'], region=reg, typ='ChaT')
-        if USER_GAME_UID:
-
-            async def _cap_friend_loop():
-                while True:
-                    await asyncio.sleep(20)
-                    try:
-                        _url = f"{ad['server_url'].rstrip('/')}/ConfirmFriendRequest"
-                        _pl = bytes.fromhex(encrypt_api(create_proto({'1': int(USER_GAME_UID), '2': int(acc_id)}).hex()))
-                        _hd = {'authorization': f"Bearer {ad['token']}", 'host': ad['server_url'].replace('https://', '').split('/')[0], 'x-ga': 'v1 1', 'content-type': 'application/x-www-form-urlencoded', 'accept-encoding': 'deflate, gzip', 'releaseversion': str(ad.get('release_version', 'OB56')), 'user-agent': 'UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)', 'accept': '*/*', 'x-unity-version': '2018.4.12f1'}
-                        await client.post(_url, headers=_hd, content=_pl, timeout=8.0)
-                    except Exception:
-                        pass
-            cap_task = asyncio.create_task(_cap_friend_loop())
+        async def _cap_friend_loop():
+            # Initial check shortly after login so offline friend requests are caught immediately
+            await asyncio.sleep(5)
+            while True:
+                try:
+                    if _accept_friend_request:
+                        if USER_GAME_UID:
+                            await _confirm_friend_request(ad, str(USER_GAME_UID), tag='CAP')
+                        await _poll_pending_friend_requests(ad, tag='POLL')
+                except Exception:
+                    pass
+                await asyncio.sleep(25)
+        cap_task = asyncio.create_task(_cap_friend_loop())
         info_task = None
         if ad.get('informational_addrs') and ad['informational_addrs'] != ad.get('functional_addrs'):
             try:

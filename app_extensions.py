@@ -327,6 +327,33 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
                     br_engine.account_loop_guest(uid, pwd, region_override=region, clan_override=clan_id, group_id=group_id)
                 )
 
+    def _persist_team_mode(mode_key: str) -> int:
+        mk = str(mode_key or "br_ranked").strip().lower()
+        updated_cnt = 0
+        seen_gids = set()
+        for t in load_all_team_files():
+            gid = str(t.get("group_id") or t.get("clan_id") or "default")
+            seen_gids.add(gid)
+            tfile = os.path.join(teams_dir, f"group_{gid}.json")
+            if os.path.exists(tfile):
+                try:
+                    with open(tfile, "r", encoding="utf-8") as f:
+                        tdoc = json.load(f)
+                    if isinstance(tdoc, dict) and tdoc.get("game_mode") != mk:
+                        tdoc["game_mode"] = mk
+                        with open(tfile, "w", encoding="utf-8") as f:
+                            json.dump(tdoc, f, indent=2)
+                except Exception:
+                    pass
+            try:
+                br_engine.set_group_game_mode(gid, mk)
+                br_engine.reset_team_search_state(gid)
+            except Exception:
+                pass
+            updated_cnt += 1
+        invalidate_teams_memo()
+        return updated_cnt
+
     async def api_gameplay_settings(request: aiohttp.web.Request):
         if request.method == "GET":
             return aiohttp.web.json_response({"ok": True, "settings": dict(br_engine.GAMEPLAY_SETTINGS)})
@@ -351,13 +378,7 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
         else:
             updated = br_engine.update_gameplay_settings(body)
         if "mode" in body or body.get("preset") == "cs_100" or body.get("reset"):
-            mk = updated.get("mode", "br_ranked")
-            for t in load_all_team_files():
-                gid = str(t.get("group_id") or t.get("clan_id") or "default")
-                try:
-                    br_engine.set_group_game_mode(gid, mk)
-                except Exception:
-                    pass
+            _persist_team_mode(updated.get("mode", "br_ranked"))
         bot_state.log(f"[SETTINGS] Gameplay updated (mode={updated.get('mode')})", "info")
         return aiohttp.web.json_response({"ok": True, "settings": updated})
 
@@ -379,10 +400,7 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
         if "mode" in body and body["mode"]:
             mk = str(body["mode"]).strip().lower()
             br_engine.update_gameplay_settings({"mode": mk})
-            for t in load_all_team_files():
-                gid = str(t.get("group_id") or t.get("clan_id") or "default")
-                br_engine.set_group_game_mode(gid, mk)
-                br_engine.reset_team_search_state(gid)
+            _persist_team_mode(mk)
         if "target_matches" in body:
             br_engine.update_gameplay_settings({"target_matches": int(body["target_matches"] or 0)})
         if action == "start":
@@ -451,13 +469,40 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
         return aiohttp.web.json_response({"ok": True, "imported": len(accs), "squads": created_groups})
 
     async def api_accounts_refresh_honor(request: aiohttp.web.Request):
-        updated = 0
-        for uid, acc in list(bot_state.accounts.items()):
-            asyncio.create_task(br_engine.refresh_account_profile(str(uid)))
-            if acc.get("honor_score") is None:
-                acc["honor_score"] = 100
-            updated += 1
-        return aiohttp.web.json_response({"ok": True, "refreshed": updated})
+        items = list(bot_state.accounts.items())
+        sem = asyncio.Semaphore(4)
+        scores: Dict[str, Any] = {}
+        fetched = 0
+        unavailable = 0
+
+        async def _refresh_one(uid: str, acc: Dict[str, Any]):
+            nonlocal fetched, unavailable
+            async with sem:
+                try:
+                    await br_engine.refresh_account_profile(str(uid), force_honor=True)
+                except Exception:
+                    pass
+            val = acc.get("honor_score")
+            if isinstance(val, (int, float)) and 0 <= val <= 100:
+                scores[str(uid)] = int(val)
+                fetched += 1
+            else:
+                scores[str(uid)] = None
+                unavailable += 1
+
+        if items:
+            await asyncio.gather(*(_refresh_one(str(uid), acc) for uid, acc in items))
+        bot_state.log(
+            f"[HONOR] Checked {len(items)} account(s) (fetched={fetched}, unavailable={unavailable})",
+            "info",
+        )
+        return aiohttp.web.json_response({
+            "ok": True,
+            "refreshed": len(items),
+            "fetched": fetched,
+            "unavailable": unavailable,
+            "scores": scores,
+        })
 
     async def api_accounts_check_status(request: aiohttp.web.Request):
         uids = [str(a.get("uid") or k) for k, a in bot_state.accounts.items()][:24]
@@ -742,12 +787,7 @@ def register_aura_routes(app: aiohttp.web.Application, ctx: Dict[str, Any]) -> N
         body = await request.json()
         mode = str(body.get("mode") or "br_ranked").strip().lower()
         br_engine.update_gameplay_settings({"mode": mode})
-        updated = 0
-        for t in load_all_team_files():
-            gid = str(t.get("group_id") or t.get("clan_id") or "default")
-            br_engine.set_group_game_mode(gid, mode)
-            br_engine.reset_team_search_state(gid)
-            updated += 1
+        updated = _persist_team_mode(mode)
         return aiohttp.web.json_response({"ok": True, "mode": mode, "updated_squads": updated})
 
     async def api_start_guild_custom(request: aiohttp.web.Request):

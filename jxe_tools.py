@@ -177,6 +177,21 @@ def check_ban_status_sync(uid: str, region: str = "BD") -> Dict[str, Any]:
             return {"ok": False, "uid": uid_s, "error": f"{e} / {e2}"}
 
 
+def check_honor_score_sync(uid: str = "", password: str = "", region: str = "BD") -> Dict[str, Any]:
+    """Fetch honor score when a live session is available; never fabricates a fallback score."""
+    uid_s = str(uid or "").strip()
+    pwd_s = str(password or "").strip()
+    if not uid_s or not pwd_s:
+        return {"ok": False, "honor_score": None, "error": "UID and password are required"}
+    return {
+        "ok": False,
+        "uid": uid_s,
+        "region": str(region or "BD").upper(),
+        "honor_score": None,
+        "error": "Honor score requires an active Python bot session",
+    }
+
+
 def clan_action_sync(
     action: str,
     clan_id: str,

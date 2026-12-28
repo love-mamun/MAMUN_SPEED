@@ -384,6 +384,72 @@ class EngineFixesTests(unittest.TestCase):
         self.assertTrue(snap["enabled"])
         self.assertTrue(snap["effective_url"].endswith("/api/ping"))
 
+    def test_jxe_br_start_match_preserves_mode_and_match_mode(self):
+        orig_cp = br_engine.create_proto
+        orig_pkt = br_engine.create_packet
+        captured = []
+        try:
+            br_engine.create_proto = _capture_create_proto(captured)
+            br_engine.create_packet = lambda hx, cmd, k, iv: hx
+            br_engine.jxe_br_start_match(123456, b"0" * 16, b"0" * 16, region="BD", mode=1, match_mode=0)
+            br_engine.jxe_br_start_match(123456, b"0" * 16, b"0" * 16, region="BD", mode=6, match_mode=15)
+        finally:
+            br_engine.create_proto = orig_cp
+            br_engine.create_packet = orig_pkt
+
+        classic_inner = captured[0][2]
+        self.assertEqual(classic_inner[3], 1)
+        self.assertEqual(classic_inner[8], 0)
+        self.assertEqual(classic_inner[13], 0)
+        self.assertEqual(classic_inner[14], 0)
+
+        cs_inner = captured[1][2]
+        self.assertEqual(cs_inner[3], 6)
+        self.assertEqual(cs_inner[8], 15)
+        self.assertEqual(cs_inner[13], 15)
+        self.assertEqual(cs_inner[14], 15)
+
+    def test_set_group_game_mode_marks_mode_dirty(self):
+        gid = "test_dirty_switch_grp"
+        ts = br_engine._get_team_state(gid)
+        ts["game_mode"] = "br_ranked"
+        ts["mode_dirty"] = False
+        br_engine.set_group_game_mode(gid, "br_classic_squad")
+        self.assertEqual(ts["game_mode"], "br_classic_squad")
+        self.assertTrue(ts["mode_dirty"])
+
+    def test_extract_friend_request_uids(self):
+        nested = br_engine._pb_join_tlv([(1, 0, 9988776655)])
+        body = br_engine._pb_join_tlv([(5, 0, 1234567890), (2, 2, nested), (5, 0, 5555555555)])
+        framed = bytes([0x06, 0x00, 0x00, 0x00, len(body)]) + body
+        uids = br_engine._extract_friend_request_uids(framed, own_id="5555555555")
+        self.assertIn("1234567890", uids)
+        self.assertIn("9988776655", uids)
+        self.assertNotIn("5555555555", uids)
+
+    def test_extract_credit_score_from_pb(self):
+        f11 = br_engine._pb_join_tlv([(1, 0, 94), (4, 0, 1730000000)])
+        pb1 = br_engine._pb_join_tlv([(11, 2, f11)])
+        self.assertEqual(br_engine._extract_credit_score_from_pb(pb1), 94)
+
+        f12 = br_engine._pb_join_tlv([(1, 0, 82), (4, 0, 1730000000), (5, 0, 1730600000)])
+        pb2 = br_engine._pb_join_tlv([(12, 2, f12)])
+        self.assertEqual(br_engine._extract_credit_score_from_pb(pb2), 82)
+
+        empty_pb = br_engine._pb_join_tlv([(1, 0, 12345)])
+        self.assertIsNone(br_engine._extract_credit_score_from_pb(empty_pb))
+
+        res = jxe_tools.check_honor_score_sync("123", "abc", "BD")
+        self.assertFalse(res["ok"])
+        self.assertIsNone(res["honor_score"])
+
+        from Crypto.Cipher import AES
+        from Crypto.Util.Padding import pad
+        enc_f11 = br_engine._pb_join_tlv([(1, 0, 88), (4, 0, 1730000000)])
+        enc_pb = br_engine._pb_join_tlv([(11, 2, enc_f11)])
+        ciphertext = AES.new(br_engine.AES_KEY, AES.MODE_CBC, br_engine.AES_IV).encrypt(pad(enc_pb, AES.block_size))
+        self.assertEqual(br_engine._extract_credit_score_from_pb(ciphertext), 88)
+
 
 if __name__ == "__main__":
     unittest.main()

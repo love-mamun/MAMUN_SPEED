@@ -716,7 +716,9 @@ function registerAccount({ uid, nickname, region = "BD", level = 2, exp = 48, li
     matches: Number(existing.matches || 0),
     matches_played: Number(existing.matches_played || 0),
     active_matches: 0,
-    honor_score: Number(existing.honor_score ?? 100),
+    honor_score: (existing.honor_score !== undefined && existing.honor_score !== null && Number.isFinite(Number(existing.honor_score)))
+      ? Number(existing.honor_score)
+      : null,
     last_match_time: existing.last_match_time || "Ready",
     is_paused: isP,
     updated_at: now,
@@ -2383,15 +2385,35 @@ app.post("/api/accounts/import", requireAdmin, (req, res) => {
 });
 
 app.post("/api/accounts/refresh_honor", requireAdmin, async (_req, res) => {
-  let updated = 0;
-  for (const a of accounts.values()) {
-    if (typeof a.honor_score !== "number") {
-      a.honor_score = 100;
+  const list = Array.from(accounts.values());
+  let fetched = 0;
+  let unavailable = 0;
+  const scores = {};
+  for (const a of list) {
+    const key = String(a.account_id || a.uid);
+    let score = (typeof a.honor_score === "number" && a.honor_score >= 0 && a.honor_score <= 100) ? a.honor_score : null;
+    if (a.auth_uid && a.password) {
+      const pyRes = await runPythonTool("check_honor_score_sync", {
+        uid: String(a.auth_uid),
+        password: String(a.password),
+        region: String(a.region || "BD"),
+      }, 15000);
+      if (pyRes && pyRes.ok && typeof pyRes.honor_score === "number" && pyRes.honor_score >= 0 && pyRes.honor_score <= 100) {
+        score = Math.round(pyRes.honor_score);
+        a.honor_score = score;
+        fetched += 1;
+      } else {
+        a.honor_score = score;
+        unavailable += 1;
+      }
+    } else {
+      a.honor_score = score;
+      unavailable += 1;
     }
-    updated += 1;
+    scores[key] = score;
   }
-  addLog(`[HONOR] Refreshed honor status across ${updated} account(s)`, "info");
-  return res.json({ ok: true, refreshed: updated });
+  addLog(`[HONOR] Checked ${list.length} account(s) (fetched=${fetched}, unavailable=${unavailable})`, "info");
+  return res.json({ ok: true, refreshed: list.length, fetched, unavailable, scores });
 });
 
 app.post("/api/accounts/check_status", requireAdmin, async (_req, res) => {

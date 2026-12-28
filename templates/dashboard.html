@@ -1722,7 +1722,7 @@ function renderGuildCard(team, accs, logs){
             active_matches: Number(live.active_matches ?? b.active_matches ?? 0),
             matches_played: Number(live.matches_played ?? live.matches ?? b.matches_played ?? 0),
             level: Number(live.level || b.level || 2),
-            honor_score: live.honor_score ?? b.honor_score ?? 100,
+            honor_score: (live.honor_score !== undefined && live.honor_score !== null) ? Number(live.honor_score) : ((b.honor_score !== undefined && b.honor_score !== null) ? Number(b.honor_score) : null),
             last_match_time: live.last_match_time || b.last_match_time || "Ready",
             clan_glory: Number(b.clan_glory || 0),
             gained_glory: Number(b.gained_glory || 0),
@@ -1765,16 +1765,19 @@ function renderGuildCard(team, accs, logs){
     const botChipsHtml = bots.slice(0, 4).map(b => {
         const st = String(b.status || "OFFLINE").toUpperCase();
         const am = Number(b.active_matches || 0), mp = Number(b.matches_played || 0), bg = Number(b.clan_glory || 0), lv = Number(b.level || 2);
-        const honor = b.honor_score !== null && b.honor_score !== undefined ? Number(b.honor_score) : 100;
+        const hasHonor = b.honor_score !== null && b.honor_score !== undefined && Number.isFinite(Number(b.honor_score));
+        const honor = hasHonor ? Number(b.honor_score) : null;
+        const honorLbl = hasHonor ? `H:${honor}` : "H:--";
+        const honorTitle = hasHonor ? String(honor) : "Unavailable";
         let cls = "ok", lbl = "Online";
         if (b.is_paused || st === "PAUSED") { cls = "warn"; lbl = "Paused"; }
         else if (am > 0 || st.includes("IN_MATCH")) { cls = "match"; lbl = `${am} Live`; }
         else if (st.includes("SEARCH")) { cls = "ok"; lbl = "Searching"; }
         else if (st.includes("CONNECT") || st.includes("JOIN")) { cls = "warn"; lbl = "Connecting"; }
         else if (st.includes("OFFLINE")) { cls = "warn"; lbl = "Ready"; }
-        return `<div class="gc-bot-tile" title="UID: ${escAttr(b.uid)} | Honor: ${honor}">
+        return `<div class="gc-bot-tile" title="UID: ${escAttr(b.uid)} | Honor: ${honorTitle}">
             <div class="gc-bot-top"><span class="bn">${esc(b.nickname || b.uid)}</span><span class="dotpill ${cls}"><i></i>${esc(lbl)}</span></div>
-            <div class="gc-bot-btm"><span>Lv.${lv} · ${mp}m</span><span class="honor-tag ${honor < 90 ? "low" : ""}">H:${honor}</span><span class="${b.in_guild ? "bg" : "bg pending"}">${b.in_guild ? `${bg.toLocaleString()} G` : "0 G"}</span></div>
+            <div class="gc-bot-btm"><span>Lv.${lv} · ${mp}m</span><span class="honor-tag ${hasHonor && honor < 90 ? "low" : ""}">${honorLbl}</span><span class="${b.in_guild ? "bg" : "bg pending"}">${b.in_guild ? `${bg.toLocaleString()} G` : "0 G"}</span></div>
         </div>`;
     }).join("");
 
@@ -1994,7 +1997,7 @@ function showGuildDetails(groupId){
         ${bots.map(b => `<div class="dtl-bot">
             <div class="dtl-bot-l">
                 <div class="dtl-bot-top"><span class="dtl-bot-name">${esc(b.nickname)}</span><span class="dtl-bot-st"><i></i>${esc(b.status)}</span></div>
-                <div class="dtl-bot-sub">UID ${esc(b.uid)} · Lv.${b.level} · Honor ${b.honor_score ?? 100} · ${Number(b.matches_played||0)} done</div>
+                <div class="dtl-bot-sub">UID ${esc(b.uid)} · Lv.${b.level} · Honor ${b.honor_score !== null && b.honor_score !== undefined ? esc(b.honor_score) : "--"} · ${Number(b.matches_played||0)} done</div>
             </div>
             <div class="dtl-bot-acts">
                 <button type="button" class="dtl-btn" onclick="_botQuickAction('${escAttr(b.auth_uid||b.uid)}','pause')">${b.is_paused ? "Resume" : "Pause"}</button>
