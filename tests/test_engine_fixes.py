@@ -488,6 +488,85 @@ class EngineFixesTests(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_create_team_classic_sets_f11_zero(self):
+        orig_cp = br_engine.create_proto
+        orig_pkt = br_engine.create_packet
+        captured = []
+        try:
+            br_engine.create_proto = _capture_create_proto(captured)
+            br_engine.create_packet = lambda hx, cmd, k, iv: hx
+            br_engine.create_team(b"0" * 16, b"0" * 16, region="BD", mode=1, match_mode=0)
+            br_engine.create_team(b"0" * 16, b"0" * 16, region="BD", mode=1, match_mode=1)
+            br_engine.create_team(b"0" * 16, b"0" * 16, region="BD", mode=6, match_mode=15)
+        finally:
+            br_engine.create_proto = orig_cp
+            br_engine.create_packet = orig_pkt
+
+        self.assertEqual(captured[0][2][11], 0)
+        self.assertEqual(captured[0][2][13], 0)
+        self.assertEqual(captured[1][2][11], 1)
+        self.assertEqual(captured[1][2][13], 1)
+        self.assertEqual(captured[2][2][11], 1)
+        self.assertEqual(captured[2][2][13], 15)
+
+        # Ensure create_proto really encodes zero varint fields on wire
+        wire = br_engine.create_proto({1: 1, 2: {3: 1, 11: 0, 13: 0}})
+        top = dict((fn, val) for fn, _, val in br_engine._pb_split_tlv(wire))
+        inner = dict((fn, val) for fn, _, val in br_engine._pb_split_tlv(top[2]))
+        self.assertEqual(inner[11], 0)
+        self.assertEqual(inner[13], 0)
+
+    def test_movestate_slot_confirmation_and_rudp_144_250_582_823(self):
+        for cid in (144, 250, 582, 823):
+            self.assertIn(cid, br_engine._UDP_NEEDED_CMDS)
+        ms = br_engine.MoveState()
+        self.assertFalse(ms.slot_confirmed)
+        self.assertFalse(ms.server_pos_confirmed)
+
+        # Before confirmation, even non-zero slot (e.g. 27) is accepted as own state
+        force_body = (
+            br_engine._sync_uleb_encode((5 << 24) | 27)
+            + br_engine._sync_zigzag_encode(800)
+            + br_engine._sync_zigzag_encode(120)
+            + br_engine._sync_zigzag_encode(-600)
+            + br_engine._sync_zigzag_encode(0) * 8
+            + br_engine._sync_uleb_encode(0)
+            + br_engine._sync_uleb_encode(0)
+        )
+        ms.on_server_frame({"cmd": 144, "kind": "RUDP", "orderId": 1, "flags": 0, "content": force_body})
+        self.assertTrue(ms.slot_confirmed)
+        self.assertTrue(ms.server_pos_confirmed)
+        self.assertEqual(ms.slot, 27)
+        self.assertEqual(ms.server_pos, (800.0, 120.0, -600.0))
+
+        # Once confirmed, another slot (0) goes into enemies, never overwrites own pos
+        other_body = (
+            br_engine._sync_uleb_encode((5 << 24) | 0)
+            + br_engine._sync_zigzag_encode(10)
+            + br_engine._sync_zigzag_encode(20)
+            + br_engine._sync_zigzag_encode(30)
+            + br_engine._sync_zigzag_encode(0) * 8
+        )
+        ms.on_server_frame({"cmd": 20001, "kind": "nonRUDP", "orderId": None, "flags": 0, "content": other_body})
+        self.assertEqual(ms.slot, 27)
+        self.assertIn(0, ms.enemies)
+
+        # Skyfall #582 updates physx_state, #250 updates skill sync, #823 records failure
+        ms.on_server_frame({"cmd": 582, "kind": "RUDP", "orderId": 2, "flags": 0, "content": b""})
+        self.assertEqual(ms.server_physx_state, 2)
+        ms.on_server_frame({"cmd": 250, "kind": "RUDP", "orderId": 3, "flags": 0, "content": b""})
+        self.assertGreater(ms.last_skill_sync_at, 0.0)
+        ms.on_server_frame({"cmd": 823, "kind": "RUDP", "orderId": 4, "flags": 0, "content": b"\x08\x02"})
+        self.assertEqual(ms.last_skill_fail, "0802")
+        diag = ms.diagnostics()
+        self.assertIn("ok=True", diag)
+        self.assertIn("skillFail=0802", diag)
+
+    def test_equip_homer_sync_does_not_fabricate_success(self):
+        res = jxe_tools.equip_homer_sync(uid="123456", password="secret", region="BD")
+        self.assertFalse(res["ok"])
+        self.assertFalse(res["equip"]["verified"])
+
 
 if __name__ == "__main__":
     unittest.main()

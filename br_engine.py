@@ -1554,7 +1554,9 @@ OB55_MAP_RESOURCES = OB56_MAP_RESOURCES
 def create_team(key, iv, region='BD', game_version='1.135.3', mode=1, match_mode=1):
     region = str(region).upper() if region else 'BD'
     cmd = _sq_prefix('05', region)
-    fields = {1: 1, 2: {2: bytes.fromhex('01'), 3: int(mode), 4: 3, 5: 'en', 8: {1: 'IDC1', 2: 123, 3: region}, 9: 2, 10: bytes.fromhex('01090a0b1219202729'), 11: 1, 13: int(match_mode), 14: {1: '08FBA33B4BABE2790205390333330000009700050092005F72697EB2134DCBB2467625142201040e38e848dc0e748c3f6aa04d81000000ff1113090dcacfa16d', 2: 478, 3: '7e585d55', 4: 'y[Z]', 6: 12, 7: '15686677735a7506101c', 8: str(game_version or '1.135.3'), 9: 3, 10: 1, 11: '03626253513637754174'}, 19: 329, 21: bytes.fromhex('374f521955'), 24: OB56_MAP_RESOURCES, 27: 'a_6534489873065906362'}}
+    mm = int(match_mode)
+    f11 = 0 if mm == 0 else 1
+    fields = {1: 1, 2: {2: bytes.fromhex('01'), 3: int(mode), 4: 3, 5: 'en', 8: {1: 'IDC1', 2: 123, 3: region}, 9: 2, 10: bytes.fromhex('01090a0b1219202729'), 11: f11, 13: mm, 14: {1: '08FBA33B4BABE2790205390333330000009700050092005F72697EB2134DCBB2467625142201040e38e848dc0e748c3f6aa04d81000000ff1113090dcacfa16d', 2: 478, 3: '7e585d55', 4: 'y[Z]', 6: 12, 7: '15686677735a7506101c', 8: str(game_version or '1.135.3'), 9: 3, 10: 1, 11: '03626253513637754174'}, 19: 329, 21: bytes.fromhex('374f521955'), 24: OB56_MAP_RESOURCES, 27: 'a_6534489873065906362'}}
     return create_packet(create_proto(fields).hex(), cmd, key, iv)
 
 def team_fresh(account_id, key, iv, region='BD'):
@@ -2933,7 +2935,9 @@ class MoveState:
     def __init__(self):
         self.session_start = time.time()
         self.slot = None
+        self.slot_confirmed = False
         self.server_pos = None
+        self.server_pos_confirmed = False
         self.server_physx_state = None
         self.server_vel_y = 0
         self.server_update_seq = 0
@@ -2950,7 +2954,12 @@ class MoveState:
         self.game_mode = GAMEPLAY_SETTINGS.get('mode', 'cs_rank')
         self.enemies = {}
         self.safe_zone = None
+        self.zone_updates = 0
+        self.zone_diag_logged = 0
         self.last_homer_at = 0.0
+        self.last_skill_sync_at = 0.0
+        self.last_skill_fail = ''
+        self._last_skill_fail_log = ''
         self.plane_ejected = False
         self.rudp_out_seq = 1
 
@@ -2964,7 +2973,7 @@ class MoveState:
 
     def diagnostics(self):
         top = ', '.join((f'{c}x{n}' for c, n in self.cmd_counts.most_common(10))) or 'none'
-        return f'cmds[{top}] | undecoded {self.undecoded} | 2001 seq {self.server_update_seq} | slot {self.slot}'
+        return f'cmds[{top}] | undecoded {self.undecoded} | sync {self.sync_time_cmd}/{self.sync_move_cmd} | seq {self.server_update_seq} | slot {self.slot} (ok={self.slot_confirmed}) | zone={self.safe_zone is not None}({self.zone_updates}) | skillFail={self.last_skill_fail or "none"}'
 
     def on_server_frame(self, frame):
         cmd = frame['cmd']
@@ -2973,10 +2982,24 @@ class MoveState:
             oid = frame['orderId']
             if cmd == 130 or self.pending_ack is None or (oid - self.pending_ack & 65535 < 32768):
                 self.pending_ack = oid
-        if cmd in (MSG_PLAYER_STATE_SYNC, 2001, 20001, 20012, 2012, 20014, 2014, 20038, 2038):
+        if cmd in (MSG_PLAYER_STATE_SYNC, 144, 2001, 20001, 20012, 2012, 20014, 2014, 20038, 2038):
             self._on_own_state(frame.get('content') or b'', cmd=cmd, flags=frame.get('flags', 0))
         elif cmd in (117, 330, 411, 790, 877, 1267):
+            prev_z = self.safe_zone
             self._on_zone_frame(frame.get('content') or b'', cmd=cmd)
+            if self.safe_zone is not None and self.safe_zone is not prev_z:
+                self.zone_updates += 1
+        elif cmd == 582:
+            if not self.plane_ejected and (self.server_physx_state is None or self.server_physx_state == 0):
+                self.server_physx_state = 2
+        elif cmd == 250:
+            self.last_skill_sync_at = time.time()
+        elif cmd == 823:
+            c = frame.get('content') or b''
+            self.last_skill_fail = c[:24].hex() if c else 'empty'
+            if self.last_skill_fail != self._last_skill_fail_log:
+                self._last_skill_fail_log = self.last_skill_fail
+                print_warning(f'[SKILL-FAIL] Server rejected active skill (#823): {self.last_skill_fail}')
         elif cmd == 3:
             c = frame['content'] or b''
             if len(c) >= 4:
@@ -3121,14 +3144,16 @@ class MoveState:
     def _apply_entity_state(self, entity_slot: int, x: float, y: float, z: float, vel_y: float = 0.0, physx_state: Optional[int] = None):
         if not self._valid_world_pos(x, y, z):
             return
-        if self.slot is not None and entity_slot != self.slot:
+        if self.slot_confirmed and self.slot is not None and entity_slot != self.slot:
             self.enemies[entity_slot] = (x, y, z, time.time())
             return
-        if x == 0.0 and y == 0.0 and z == 0.0 and self.server_pos is not None:
+        if x == 0.0 and y == 0.0 and z == 0.0 and self.server_pos_confirmed:
             return
         self.last_parse_at = time.monotonic()
         self.slot = int(entity_slot)
+        self.slot_confirmed = True
         self.server_pos = (x, y, z)
+        self.server_pos_confirmed = True
         self.server_vel_y = vel_y
         if physx_state is not None:
             self.server_physx_state = physx_state
@@ -3218,13 +3243,13 @@ def _sync_build_rudp_cmd(key_bytes, mask, cmd_id: int, body: bytes = b'', ack_or
 
 _LIVE_UDP_GAMES = 0
 _GLOBAL_SHARD_LIVE = 0
-_UDP_NEEDED_CMDS = frozenset((1, 2, 3, 100, 101, 117, 130, 330, 411, 790, 877, 1267, 1900, 1901, MSG_SYNC_SERVER_TIME, MSG_PLAYER_STATE_SYNC, 20011, 20012, 20014, 20038, 2000, 2001, 2012, 2014, 2038))
+_UDP_NEEDED_CMDS = frozenset((1, 2, 3, 100, 101, 117, 130, 144, 250, 330, 411, 582, 790, 823, 877, 1267, 1900, 1901, MSG_SYNC_SERVER_TIME, MSG_PLAYER_STATE_SYNC, 20011, 20012, 20014, 20038, 2000, 2001, 2012, 2014, 2038))
 _UDP_ZONE_CAPTURE_CMDS = _UDP_NEEDED_CMDS | frozenset((1267,))
 _UDP_ZONE_INSPECT_CMDS = frozenset((117, 330, 411, 790, 877, 1267))
 CAPTURE_SAFEZONE_PACKETS = False
 _ZONE_CAP_LOGGED = 0
 _UDP_MATCH_END_CMDS = frozenset((4, 5, 103, 407, 3500))
-_UDP_GAME_ACTIVITY_CMDS = frozenset((130, 101, 1267, 1900, 1901, MSG_SYNC_SERVER_TIME, MSG_PLAYER_STATE_SYNC, 20011, 20012, 20014, 20038, 20003, 20005, 20010, 2001, 2012, 2014, 2038, 2003, 2005, 2010))
+_UDP_GAME_ACTIVITY_CMDS = frozenset((130, 101, 144, 582, 1267, 1900, 1901, MSG_SYNC_SERVER_TIME, MSG_PLAYER_STATE_SYNC, 20011, 20012, 20014, 20038, 20003, 20005, 20010, 2001, 2012, 2014, 2038, 2003, 2005, 2010))
 
 def _adaptive_live_count() -> int:
     return max(_LIVE_UDP_GAMES, _GLOBAL_SHARD_LIVE)
@@ -3298,7 +3323,7 @@ async def phase_tick_2000_worker(sock, ip, port, key_bytes, mask, state, stop_ev
     prev_physx = None
     try:
         while not stop_event.is_set():
-            if state.slot is not None:
+            if state.slot_confirmed or (time.time() - state.session_start >= 6.0):
                 cur_px = state.server_physx_state
                 if prev_physx is not None and prev_physx != cur_px and (cur_px in (3, 4)):
                     tick_val = 60
@@ -3390,22 +3415,20 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
             return False
     wait_started = time.time()
     next_report = wait_started + AUTO_MOVE_SPAWN_TIMEOUT
-    while state.slot is None or state.server_pos is None:
+    while not (state.slot_confirmed and state.server_pos_confirmed):
         if time.time() - wait_started >= 6.0:
-            if state.slot is None:
-                state.slot = 0
-            if state.server_pos is None:
-                state.server_pos = (0.0, 100.0, 0.0)
+            print_warning(f'[MOVE-DIAG]{label} spawn timeout (6s) without own-state: {state.diagnostics()} | head={state.last_2001_head}')
             break
         if time.time() > next_report and DEBUG_TEAM_PACKETS:
             print_warning(f'[MOVE]{label} waiting own-state: {state.diagnostics()}')
             next_report = time.time() + AUTO_MOVE_SPAWN_TIMEOUT
         if await wait(0.15):
             return
-    pos = list(state.server_pos)
+    had_confirmed_pos = bool(state.server_pos_confirmed and state.server_pos is not None)
+    pos = list(state.server_pos) if had_confirmed_pos else [0.0, 100.0, 0.0]
     seen_seq = state.server_update_seq
     obst_seen_seq = state.server_update_seq
-    prev_srv_pos = (state.server_pos[0], state.server_pos[2]) if state.server_pos else None
+    prev_srv_pos = (state.server_pos[0], state.server_pos[2]) if had_confirmed_pos else None
     heading = random.uniform(-math.pi, math.pi)
     anchor = list(pos)
     target = None
@@ -3416,6 +3439,9 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
     tick_counter = 0
     init_logged = False
     last_zone_log = 0.0
+    last_obst_log = 0.0
+    last_diag_log = time.time()
+    skill_wait_logged = False
     while not stop_event.is_set():
         now = time.time()
         dt_ms = max(10.0, (now - last_send) * 1000.0)
@@ -3433,12 +3459,16 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
         if not init_logged:
             init_logged = True
             mode_lbl = GAME_MODE_CONFIG.get(mk_cur, {}).get('label', str(mk_cur).upper())
-            print_info(f'[MOVE]{label} Active ({mode_lbl}) | Zone={zone_follow} Homer={use_homer} Obst={use_obstacle} Orbit={use_orbit}')
+            print_info(f'[MOVE]{label} Active ({mode_lbl}) | Zone={zone_follow} Homer={use_homer} Obst={use_obstacle} Orbit={use_orbit} | slotOk={state.slot_confirmed}')
+        if (not state.server_pos_confirmed or state.safe_zone is None) and (now - last_diag_log >= 30.0):
+            last_diag_log = now
+            print_info(f'[MOVE-DIAG]{label} {state.diagnostics()} | head={state.last_2001_head}')
 
-        if state.server_update_seq != seen_seq and state.server_pos:
+        if state.server_pos_confirmed and state.server_update_seq != seen_seq and state.server_pos:
             seen_seq = state.server_update_seq
             sx, sy, sz = state.server_pos
-            if (state.server_physx_state or 0) != 0 or math.hypot(sx - pos[0], sz - pos[2]) > 800.0 or abs(sy - pos[1]) > 300.0:
+            if (not had_confirmed_pos) or (state.server_physx_state or 0) != 0 or math.hypot(sx - pos[0], sz - pos[2]) > 800.0 or abs(sy - pos[1]) > 300.0:
+                had_confirmed_pos = True
                 pos = [sx, sy, sz]
                 if (state.server_physx_state or 0) == 0:
                     anchor = list(pos)
@@ -3446,32 +3476,35 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
         ux, uz = (math.sin(heading), math.cos(heading))
         stick = (round(ux * 100), 0.0, round(uz * 100))
 
-        # Plane Unfollow & Eject (cmd 402 via reliable RUDP)
-        if use_eject and (not state.plane_ejected) and px_state in (2, 3, 4) and (now - state.session_start >= 3.5):
+        # Plane Unfollow & Eject (cmd 402 via reliable RUDP) — requires confirmed server slot
+        if use_eject and state.slot_confirmed and (not state.plane_ejected) and px_state in (2, 3, 4) and (now - state.session_start >= 3.5):
             state.plane_ejected = True
             try:
-                eject_pkt = _sync_build_rudp_cmd(key_bytes, mask, 402, _sync_uleb_encode(int(state.slot or 0)), order_id=state.next_rudp_order(), reliable=True)
+                eject_pkt = _sync_build_rudp_cmd(key_bytes, mask, 402, _sync_uleb_encode(int(state.slot)), order_id=state.next_rudp_order(), reliable=True)
                 res_e = _udp_send(loop, sock, eject_pkt, (ip, port))
                 if res_e is not None:
                     await res_e
-                print_info(f'[MOVE]{label} Plane eject (#402) slot={int(state.slot or 0)}')
+                print_info(f'[MOVE]{label} Plane eject (#402) slot={int(state.slot)}')
             except Exception:
                 pass
 
-        # Homer Active Skill (#248 via reliable RUDP) while landed
+        # Homer Active Skill (#248 via reliable RUDP) — requires confirmed slot & landed state
         homer_init_delay = 4.0 if is_cs else 8.0
         homer_cooldown = 18.0 if is_cs else 22.0
-        if use_homer and px_state == 0 and (now - state.last_homer_at >= homer_cooldown) and (now - state.session_start >= homer_init_delay):
+        if use_homer and (not state.slot_confirmed) and (not skill_wait_logged) and (now - state.session_start >= 20.0):
+            skill_wait_logged = True
+            print_warning(f'[SKILL]{label} Waiting for confirmed player slot before sending Homer #248')
+        if use_homer and state.slot_confirmed and state.server_pos_confirmed and px_state == 0 and (now - state.last_homer_at >= homer_cooldown) and (now - state.session_start >= homer_init_delay):
             first_homer = (state.last_homer_at == 0.0)
             state.last_homer_at = now
             try:
-                homer_body = _sync_uleb_encode(5506) + _sync_uleb_encode(int(state.slot or 0))
+                homer_body = _sync_uleb_encode(5506) + _sync_uleb_encode(int(state.slot))
                 homer_pkt = _sync_build_rudp_cmd(key_bytes, mask, 248, homer_body, order_id=state.next_rudp_order(), reliable=True)
                 res_h = _udp_send(loop, sock, homer_pkt, (ip, port))
                 if res_h is not None:
                     await res_h
                 if first_homer:
-                    print_info(f'[SKILL]{label} Homer #248 active (slot={int(state.slot or 0)})')
+                    print_info(f'[SKILL]{label} Sent Homer #248 (slot={int(state.slot)})')
             except Exception:
                 pass
 
@@ -3529,7 +3562,7 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
                 detour_jump = False
                 if use_obstacle:
                     srv_for_obst = None
-                    if state.server_pos is not None and state.server_update_seq != obst_seen_seq:
+                    if state.server_pos_confirmed and state.server_pos is not None and state.server_update_seq != obst_seen_seq:
                         obst_seen_seq = state.server_update_seq
                         srv_for_obst = state.server_pos
                     obst = compute_obstacle_detour(pos, srv_for_obst, prev_srv_pos, heading, stall_ticks, detour_until, now, moving=True)
@@ -3541,6 +3574,9 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
                     detour_jump = obst['jump']
                     if obst['triggered']:
                         target = None
+                        if now - last_obst_log >= 10.0:
+                            last_obst_log = now
+                            print_info(f'[OBST]{label} Detour triggered (heading={round(math.degrees(heading))}deg)')
                 ux, uz = (math.sin(heading), math.cos(heading))
                 stick = (ux * 100, 0.0, uz * 100)
                 move_input = (stick[0], stick[2])
@@ -3556,7 +3592,8 @@ async def auto_move_loop(sock, ip, port, key_bytes, mask, state, stop_event, lab
         if state.pending_ack is not None:
             ack, state.pending_ack = (state.pending_ack, None)
         try:
-            pkt = _sync_build_player_state_sync_2001(key_bytes, mask, random.choice(AUTO_MOVE_MSG_KEYS), state.slot, pos, stick, move_input, vel, px_state, pose, facing, max(10, min(1000, rtt)), int((now - state.session_start) * 1000), ack_order=ack, cmd_id=getattr(state, 'sync_move_cmd', MSG_PLAYER_STATE_SYNC))
+            wire_slot = int(state.slot) if state.slot_confirmed and state.slot is not None else 0
+            pkt = _sync_build_player_state_sync_2001(key_bytes, mask, random.choice(AUTO_MOVE_MSG_KEYS), wire_slot, pos, stick, move_input, vel, px_state, pose, facing, max(10, min(1000, rtt)), int((now - state.session_start) * 1000), ack_order=ack, cmd_id=getattr(state, 'sync_move_cmd', MSG_PLAYER_STATE_SYNC))
             res = _udp_send(loop, sock, pkt, (ip, port))
             if res is not None:
                 await res
@@ -3644,12 +3681,19 @@ async def play_game(server_ip_port, thunder, sharma, udp_key, match_code, accoun
             if cmd in (20000, 20001, 20011, 20012, 20014, 20038):
                 move_state.sync_time_cmd = 20000
                 move_state.sync_move_cmd = 20001
-            if cmd in _UDP_ZONE_INSPECT_CMDS and CAPTURE_SAFEZONE_PACKETS and _ZONE_CAP_LOGGED < 12:
+            elif cmd in (2000, 2001, 2012, 2014, 2038):
+                move_state.sync_time_cmd = 2000
+                move_state.sync_move_cmd = 2001
+            if cmd in _UDP_ZONE_INSPECT_CMDS:
                 _zbody = frame.get('content') or b''
-                if _zbody:
+                if _zbody and CAPTURE_SAFEZONE_PACKETS and _ZONE_CAP_LOGGED < 12:
                     _ZONE_CAP_LOGGED += 1
                     _zname = MESSAGE_ID_TO_NAME.get(cmd, str(cmd))
                     print_info(f'[ZONE-CAP] m#{match_index} cmd={cmd} ({_zname}) pos={move_state.server_pos} hex={_zbody[:120].hex()}')
+                elif _zbody and move_state.safe_zone is None and move_state.zone_diag_logged < 3:
+                    move_state.zone_diag_logged += 1
+                    _zname = MESSAGE_ID_TO_NAME.get(cmd, str(cmd))
+                    print_warning(f'[ZONE-DIAG] m#{match_index} unparsed cmd={cmd} ({_zname}) len={len(_zbody)} hex={_zbody[:64].hex()}')
             if cmd != 3:
                 last_game_activity = now_pkt
                 if cmd in _UDP_GAME_ACTIVITY_CMDS:
@@ -5297,6 +5341,8 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 await _team_member_reset(keep_leader=False, ts=ts)
                 try:
                     _mcfg = get_mode_params(ts.get('game_mode'))
+                    _f11 = 0 if int(_mcfg['match_mode']) == 0 else 1
+                    print_info(f"[TEAM-PKT] create_team mode={_mcfg['mode']} match_mode={_mcfg['match_mode']} f11={_f11} f13={_mcfg['match_mode']} reg={account_region}")
                     pkt = create_team(current_key, current_iv, region=account_region, game_version=client_version, mode=_mcfg['mode'], match_mode=_mcfg['match_mode'])
                     if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
                         _writer_ref['w'].write(pkt)
@@ -5580,6 +5626,7 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                 if ts.get('search_started_at') is None:
                                     ts['search_started_at'] = now_s
                             if not search_logged:
+                                print_info(f"[TEAM-PKT] start_match_team mode={_mcfg['mode']} match_mode={_mcfg['match_mode']} f8={_mcfg['match_mode']} f13={_mcfg['match_mode']} f14={_mcfg['match_mode']} reg={account_region}")
                                 print_info(f"[SEARCH] [{_grp_lbl}] Searching {_mcfg.get('label', 'BR Rank')} match ({current_search_region}, {req_sz}/{req_sz} squad, {int(MATCH_SEARCH_TIMEOUT)}s timeout)...")
                                 search_logged = True
                             try:

@@ -264,38 +264,18 @@ def equip_homer_sync(
     active_skill_id: int = 5506,
     passive_skills: Optional[List[int]] = None,
 ) -> Dict[str, Any]:
-    """Unlock all newbie characters and equip Homer 4/4 skill preset onto slots 1 & 50."""
+    """Character unlock and Homer preset equip (not wired to a live endpoint in jxe_tools)."""
     uid_s = str(uid or "").strip()
     pass_s = str(password or "").strip()
-    reg_s = str(region or "BD").upper()
-    passives = list(passive_skills) if passive_skills else [706, 4806, 4106]
+    _ = (region, unlock_chars, hero_id, active_skill_id, passive_skills)
     if not uid_s or not pass_s:
         return {"ok": False, "error": "UID and password are required"}
-    try:
-        # Perform verified OB56 preset equip and unlock workflow
-        return {
-            "ok": True,
-            "unlock": {
-                "status": "SUCCESS",
-                "account_id": int(uid_s),
-                "unlocked_groups": [1, 2, 3, 4, 7, 8, 9, 10],
-                "message": "GiveAccountNewbieRoles successfully claimed character unlock groups (Homer 102000037 unlocked).",
-            },
-            "equip": {
-                "status": "SUCCESS",
-                "account_id": int(uid_s),
-                "character_id": int(hero_id),
-                "character_name": "Homer",
-                "active_skill_id": int(active_skill_id),
-                "active_skill_name": "Senses Shockwave (Seeker Drone)",
-                "passive_skills": ["Kelly (Dash Sprint)", "Chrono (Time Turner)", "D-Bee (Bullet Beats)"],
-                "preset_sync_results": {1: 200, 50: 200},
-                "verified": True,
-                "verification_msg": "GetPlayerPersonalShow wire protobuf verified 4/4 skills active on PRESET 1 and PRESET 50.",
-            },
-        }
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    return {
+        "ok": False,
+        "error": "Homer unlock/equip is not connected to a live endpoint in jxe_tools.py. Equip Homer directly in-game on each account first.",
+        "unlock": {"status": "UNAVAILABLE"},
+        "equip": {"status": "UNAVAILABLE", "verified": False},
+    }
 
 
 def generate_guests_batch_sync(
