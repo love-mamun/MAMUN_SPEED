@@ -816,7 +816,7 @@ async def _get_total_match_count():
         return sum(_match_counters.values())
 
 def _new_team_state():
-    return {'peers': {}, 'known_uids': set(), 'expected_bots': None, 'game_mode': GAMEPLAY_SETTINGS.get('mode', 'br_ranked'), 'mode_dirty': False, 'fixed_leader': None, 'leader_uid': None, 'team_code': None, 'team_creating': False, 'invites_sent': False, 'pk_code': None, 'searching': False, 'search_started_at': None, 'queue_acked': False, 'queue_cooldown_at': 0.0, 'last_cooldown_rx_at': 0.0, 'queue_cooldown_seen': False, 'queue_ack_event': None, 'queue_err_code': None, 'queue_err_at': 0.0, 'queue_err_event': None, 'queue_err_retries': 0, 'queue_err_backoff_count': 0, 'classic_solo_fallback': False, 'server_in_match_hold': False, 'match_done_event': asyncio.Event(), 'resent_sm_epoch': -1, 'ready_seq': 0, 'ready_seq_event': None, 'epoch': 0, 'consecutive_search_timeouts': 0, 'search_refresh_cycles': 0, 'search_stopped': False, 'last_timeout_epoch': -1, 'members': set(), 'confirmed_members': set(), 'ready_members': set(), 'last_accept': {}, 'ready_event': None, 'confirmed_event': None, 'all_ready_event': None, 'team_code_event': None, 'create_failed_event': None, 'peers_event': asyncio.Event(), 'members_lock': asyncio.Lock(), 'lock': asyncio.Lock()}
+    return {'peers': {}, 'known_uids': set(), 'expected_bots': None, 'game_mode': GAMEPLAY_SETTINGS.get('mode', 'br_ranked'), 'mode_dirty': False, 'fixed_leader': None, 'leader_uid': None, 'team_code': None, 'team_creating': False, 'invites_sent': False, 'pk_code': None, 'searching': False, 'search_started_at': None, 'queue_acked': False, 'queue_cooldown_at': 0.0, 'last_cooldown_rx_at': 0.0, 'queue_cooldown_seen': False, 'queue_ack_event': None, 'queue_err_code': None, 'queue_err_at': 0.0, 'queue_err_event': None, 'queue_err_retries': 0, 'queue_err_backoff_count': 0, 'last_rx_err': '', 'last_rx_err_log': {}, 'create_fail_counts': {}, 'classic_solo_fallback': False, 'server_in_match_hold': False, 'match_done_event': asyncio.Event(), 'resent_sm_epoch': -1, 'ready_seq': 0, 'ready_seq_event': None, 'epoch': 0, 'consecutive_search_timeouts': 0, 'search_refresh_cycles': 0, 'search_stopped': False, 'last_timeout_epoch': -1, 'members': set(), 'confirmed_members': set(), 'ready_members': set(), 'last_accept': {}, 'ready_event': None, 'confirmed_event': None, 'all_ready_event': None, 'team_code_event': None, 'create_failed_event': None, 'peers_event': asyncio.Event(), 'members_lock': asyncio.Lock(), 'lock': asyncio.Lock()}
 
 def _resolve_req_bots(ts: Optional[dict] = None) -> int:
     eb = ts.get('expected_bots') if isinstance(ts, dict) else None
@@ -896,12 +896,15 @@ async def _trigger_squad_restart(ts: dict, reason: str='Squad restart', rotate_l
         ts['last_accept'] = {}
         if rotate_leader and len(ts.get('known_uids') or ()) > 1:
             ordered_uids = sorted(str(u) for u in ts['known_uids'])
+            cfc = ts.get('create_fail_counts') or {}
+            min_fails = min(int(cfc.get(u, 0)) for u in ordered_uids)
+            healthy_uids = [u for u in ordered_uids if int(cfc.get(u, 0)) == min_fails]
             cur_ldr = str(ts.get('fixed_leader') or ts.get('leader_uid') or '')
-            if cur_ldr in ordered_uids:
-                nxt_idx = (ordered_uids.index(cur_ldr) + 1) % len(ordered_uids)
-                nxt_ldr = ordered_uids[nxt_idx]
+            if cur_ldr in healthy_uids:
+                nxt_idx = (healthy_uids.index(cur_ldr) + 1) % len(healthy_uids)
+                nxt_ldr = healthy_uids[nxt_idx]
             else:
-                nxt_ldr = ordered_uids[0]
+                nxt_ldr = healthy_uids[0]
             ts['fixed_leader'] = nxt_ldr
             ts['leader_uid'] = nxt_ldr
         elif ts.get('fixed_leader'):
@@ -4836,6 +4839,14 @@ async def _handle_team_invite(hex_data, pl, uid_str, current_account_data, curre
                         _lm.pop(_lk, None)
                 await _team_member_leave(uid_str, ts=ts)
             return False
+        if _err_code not in (None, 0) and (not _hdr_rf.get(5)):
+            _err_key = f'05:{_err_code}'
+            ts['last_rx_err'] = _err_key
+            _log_map = ts.setdefault('last_rx_err_log', {})
+            _now_el = time.time()
+            if _err_code not in (1, 2, 7, 9, 24, 57) and (_now_el - float(_log_map.get(_err_key, 0.0))) >= 8.0:
+                _log_map[_err_key] = _now_el
+                print_warning(f'[TEAM-ERR {uid_str}] Server returned 0518{_err_code:02x} (sub={_sub_cmd}, code={_err_code}, mode={ts.get("game_mode")})')
         if _err_code in (24, 57) and (not _hdr_rf.get(5)):
             async with ts['lock']:
                 ts['queue_err_code'] = int(_err_code)
@@ -5305,11 +5316,13 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 if ts.get('team_code') and (not cf_ev.is_set()):
                     async with ts['lock']:
                         ts['team_creating'] = False
+                        ts.setdefault('create_fail_counts', {})[uid_str] = 0
                     await _team_member_join(uid_str, ts=ts, confirmed=True)
                     created_ok = True
                     break
                 # Server rejected create_team (051801) or timed out: leave any stale server team and retry
-                print_warning(f'[SQUAD] create_team attempt {_ct_try + 1}/3 rejected/timed out for {uid_str} -> leaving stale team')
+                _reason_ct = f'rejected ({ts.get("last_rx_err") or "05:1"})' if cf_ev.is_set() else 'timed out'
+                print_warning(f'[SQUAD] create_team attempt {_ct_try + 1}/3 {_reason_ct} for {uid_str} -> leaving stale team')
                 try:
                     if _writer_ref['w'] and (not _writer_ref['w'].is_closing()):
                         _writer_ref['w'].write(leave_team(int(own_id_num), current_key, current_iv, region=account_region))
@@ -5319,6 +5332,9 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                 await asyncio.sleep(0.6)
             async with ts['lock']:
                 ts['team_creating'] = False
+                if not created_ok:
+                    _cfc = ts.setdefault('create_fail_counts', {})
+                    _cfc[uid_str] = int(_cfc.get(uid_str, 0)) + 1
             if not created_ok:
                 if _team_active['flag'] and ts.get('epoch') == my_epoch:
                     await _trigger_squad_restart(ts, 'create_team failed -> auto-rebuilding team', rotate_leader=True)
@@ -6144,7 +6160,9 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                         sd = now - s_start if s_start is not None else 0.0
                         is_leader_now = not _use_squad or ts.get('leader_uid') == uid_str
                         if sd >= MATCH_SEARCH_TIMEOUT and is_leader_now:
-                            print_info(f'[SEARCH] Still searching {int(sd)}s / {int(MATCH_SEARCH_TIMEOUT)}s...')
+                            _to_honor = (bot_state.accounts.get(uid_str) or {}).get('honor_score')
+                            _to_err = ts.get('last_rx_err') or 'none'
+                            print_info(f'[SEARCH] Still searching {int(sd)}s / {int(MATCH_SEARCH_TIMEOUT)}s | mode={ts.get("game_mode")} acked={bool(ts.get("queue_acked"))} last_err={_to_err} honor={_to_honor}')
                         if is_leader_now and (sd >= MATCH_SEARCH_TIMEOUT or search_attempts >= MAX_SEARCH_ATTEMPTS) or (not is_leader_now and sd >= MATCH_SEARCH_TIMEOUT + 15.0):
                             rotate_cycle = False
                             do_refresh = False
@@ -6273,6 +6291,14 @@ async def functional_battle_royale(addrs, starter_packet, account_region, client
                                     ts['queue_cooldown_at'] = _now_qcd2
                                     ts['last_cooldown_rx_at'] = _now_qcd2
                                     ts['queue_cooldown_seen'] = True
+                                    _sq_ek = f'03:{_f3}'
+                                    ts['last_rx_err'] = _sq_ek
+                                    _sq_lm = ts.setdefault('last_rx_err_log', {})
+                                    if (_now_qcd2 - float(_sq_lm.get(_sq_ek, 0.0))) >= 8.0:
+                                        _sq_lm[_sq_ek] = _now_qcd2
+                                        _sq_h = (bot_state.accounts.get(uid_str) or {}).get('honor_score')
+                                        _sq_hh = f' honor={_sq_h}' if _sq_h is not None else ''
+                                        print_warning(f'[SQUAD] Queue response 0300 f3={_f3}{_sq_hh} (mode={ts.get("game_mode")})')
                             elif _f3_ok or _f4 is not None:
                                 if _solo_q_retries > 0:
                                     print_info(f'[BR] Solo queue accepted (f3={_f3}, f4={_f4})')

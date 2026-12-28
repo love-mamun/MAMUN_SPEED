@@ -468,6 +468,22 @@ class EngineFixesTests(unittest.TestCase):
         br_engine.reset_team_search_state(gid)
         self.assertEqual(ts["queue_err_backoff_count"], 0)
 
+    def test_leader_rotation_prefers_healthy_account(self):
+        async def _run():
+            ts = br_engine._new_team_state()
+            ts["known_uids"] = {"19552140463", "19552151072"}
+            ts["fixed_leader"] = "19552140463"
+            ts["leader_uid"] = "19552140463"
+            ts["create_fail_counts"] = {"19552140463": 0, "19552151072": 2}
+            await br_engine._trigger_squad_restart(ts, "timeout", rotate_leader=True)
+            self.assertEqual(ts["fixed_leader"], "19552140463")
+
+            ts["create_fail_counts"] = {"19552140463": 0, "19552151072": 0}
+            await br_engine._trigger_squad_restart(ts, "timeout", rotate_leader=True)
+            self.assertEqual(ts["fixed_leader"], "19552151072")
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()
